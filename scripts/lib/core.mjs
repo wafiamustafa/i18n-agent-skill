@@ -14,14 +14,26 @@ const SCAN_IGNORED_DIRS = new Set([
   "node_modules",
   "dist",
   "build",
+  "out",
   "coverage",
   "vendor",
   "obj",
   "bin",
+  "target",
+  "Pods",
   ".venv",
   "venv",
   "__pycache__",
-  ".git"
+  ".git",
+  ".next",
+  ".nuxt",
+  ".output",
+  ".svelte-kit",
+  ".angular",
+  ".turbo",
+  ".cache",
+  ".parcel-cache",
+  ".gradle"
 ]);
 
 const DANGEROUS_KEY_SEGMENTS = new Set([
@@ -43,6 +55,14 @@ export function fail(message) {
   throw new Error(message);
 }
 
+export function parsePositiveInt(value, flagName) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    fail(`${flagName} must be a positive integer (got "${value}").`);
+  }
+  return parsed;
+}
+
 // ---------- argument parsing ----------
 
 const BOOLEAN_FLAGS = new Set([
@@ -54,7 +74,8 @@ const BOOLEAN_FLAGS = new Set([
   "help",
   "detect",
   "translate",
-  "auto-sort"
+  "auto-sort",
+  "json"
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -70,7 +91,9 @@ const VALUE_FLAGS = new Set([
   "key-style",
   "usage-patterns",
   "model",
-  "base-url"
+  "base-url",
+  "limit",
+  "report"
 ]);
 
 const SHORT_FLAGS = {
@@ -82,6 +105,13 @@ const SHORT_FLAGS = {
   l: "locale",
   p: "provider"
 };
+
+/** A token that this parser would itself treat as a flag; anything else is a value. */
+function looksLikeFlag(token) {
+  if (!token.startsWith("-") || token.length < 2) return false;
+  if (token.startsWith("--")) return true;
+  return [...token.slice(1)].every((char) => SHORT_FLAGS[char] !== undefined);
+}
 
 export function parseArgs(argv) {
   const flags = { translate: true };
@@ -130,8 +160,11 @@ export function parseArgs(argv) {
           flags[name] = inline;
         } else {
           const next = argv[i + 1];
-          if (next === undefined || (next.startsWith("-") && next.length > 1)) {
-            fail(`Flag --${name} requires a value.`);
+          if (next === undefined || looksLikeFlag(next)) {
+            fail(
+              `Flag --${name} requires a value. ` +
+                `For a value starting with "-", use --${name}=<value>.`
+            );
           }
           flags[name] = next;
           i++;
@@ -146,10 +179,28 @@ export function parseArgs(argv) {
       const short = token.slice(1);
 
       if (short.length > 1) {
-        for (const char of short) {
+        for (let index = 0; index < short.length; index++) {
+          const char = short[index];
           const mapped = SHORT_FLAGS[char];
           if (mapped === undefined) fail(`Unknown flag -${char}.`);
-          flags[mapped] = true;
+
+          if (BOOLEAN_FLAGS.has(mapped)) {
+            flags[mapped] = true;
+            continue;
+          }
+
+          // Clustering a value flag anywhere but last would silently store `true`.
+          if (index !== short.length - 1) {
+            fail(
+              `Flag -${char} requires a value and must come last when clustered ` +
+                `(for example -y${char} "<value>", or write -y -${char} "<value>").`
+            );
+          }
+
+          const next = argv[i + 1];
+          if (next === undefined) fail(`Flag -${char} requires a value.`);
+          flags[mapped] = next;
+          i++;
         }
         continue;
       }

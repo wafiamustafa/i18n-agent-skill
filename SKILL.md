@@ -1,22 +1,24 @@
 ---
-name: i18n-agent-skill
+name: i18n-ai-cli
 description: Manage JSON i18n locale files in any project with zero dependencies — bundled Node scripts replicate the i18n-ai-cli workflow without installing the npm package, and the same rules let an agent edit locales directly when Node 18+ is unavailable. Use when working with locale files (en.json, de.json), i18n-cli.config.json, or hardcoded UI text: add/remove locales and keys, translate or sync values via OpenAI, Google, or a local OpenAI-compatible server (Ollama, LM Studio), validate and auto-correct missing/extra/type-mismatched keys, remove unused keys, or find untranslated text in HTML/Vue/JSX/TSX, Razor, Blade, Twig, or Django/Jinja templates. Triggers include "missing translations", "translate all locales", "sync translations", "validate locale files", "find untranslated text", "clean unused i18n keys", "no Node installed".
 ---
 
-# i18n agent skill
+# i18n-ai-cli
 
 ## Overview
 
 This skill ships a self-contained Node (>=18) toolbelt that reproduces the `i18n-ai-cli` behavior using only the standard library: no `npm install`, no `npx`, no package in the target project. The configured default locale is the source of truth; every other locale is compared against it.
 
-The toolbelt lives next to this file at `scripts/i18n.mjs` (helpers in `scripts/lib/`). Invoke it with `node`, from the project root:
+The toolbelt lives next to this file at `scripts/i18n.mjs` (helpers in `scripts/lib/`). Resolve that path relative to the directory containing this SKILL.md — do not assume a fixed install location. Invoke it with `node`, from the project root:
 
 ```bash
+# The skill folder name varies by install: user-level is
+# ~/.qoder/skills/<skill-name>, project-level is <project>/.qoder/skills/<skill-name>.
 I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"
 node "$I18N" help
 ```
 
-If the skill is installed elsewhere (project-level skills), point `$I18N` at `scripts/i18n.mjs` inside the directory containing this SKILL.md. Quote the script path and globs. Run `node "$I18N" help` if a flag is unclear; never invent flags.
+If that path does not exist, locate the script before running anything (`ls` the skill directory, or search for `i18n.mjs`); never guess a second path. Quote the script path and globs. Run `node "$I18N" help` if a flag is unclear; never invent flags.
 
 Node is the only requirement — never `npm install`, `npx`, or add a package to the target project. If `node` is missing or older than 18, the scripts print a runtime error and stop; use the **Without Node** fallback further down instead of installing something.
 
@@ -76,22 +78,22 @@ Not supported: `.resx`, gettext `.po`/`.mo`, PHP array catalogs (`lang/en/messag
 | `update:key <key>` | Update a key | `-v`, `-l <locale>` (as-is), `-s/--sync`, `-p`, `--no-translate` |
 | `remove:key <key>` | Remove key from all locales | — |
 | `validate` | Report/fix missing, extra, type-mismatched keys | `-p`, `--no-translate` |
-| `clean:unused` | Remove keys not found by the usage scan | `--files <glob>` |
-| `check:translations` | List files with hardcoded UI text (read-only) | `--files <glob>`, `--ci` |
+| `clean:unused` | Remove keys not found by the usage scan | `--files <glob>`, `--json`, `--report <file>` |
+| `check:translations` | List files with hardcoded UI text (read-only) | `--files <glob>`, `--ci`, `--limit <n>`, `--json`, `--report <file>` |
 
-Common flags: `-y/--yes` apply, `--dry-run` plan only, `--ci` fail instead of prompting, `-p/--provider google|openai`, `--model <name>` (OpenAI, default `gpt-3.5-turbo`), `--base-url <url>` (OpenAI-compatible endpoint; implies `openai`), `--config <path>` (or `I18N_CLI_CONFIG`).
+Common flags: `-y/--yes` apply, `--dry-run` plan only, `--ci` fail instead of prompting, `-p/--provider google|openai`, `--model <name>` (OpenAI, default `gpt-3.5-turbo`), `--base-url <url>` (OpenAI-compatible endpoint; implies `openai`), `--config <path>` (or `I18N_CLI_CONFIG`). Two parsing rules that bite: a value starting with `-` needs `--value="-5 items"`, and a value flag must come last when clustering short flags (`-yv "text"` works, `-vy "text"` fails).
 
 ### Behavior That Matters
 
 - The entry script checks the runtime first: without Node >= 18 (global `fetch`) every command exits 1 before reading or writing anything, while `help` still prints. Do not install Node, npm packages, or a Docker image to get past it — use the **Without Node** fallback.
 - `init` is non-interactive: it uses flags/defaults (`./locales`, `en`, `nested`, default patterns, `autoSort: true`), creates the locales dir and an empty `{}` file for **every** locale it lists, leaves existing locale files untouched, and refuses to overwrite the config without `-f`.
-- `add:lang <lang>` creates `<lang>.json` and appends the code to `supportedLocales` in one step; when the code is already listed but its file is missing it just writes the file. It fails only when the file already exists. `remove:lang` deletes the file and drops the code from the list, so an orphan file or a listed-but-missing locale can both be cleaned up.
+- `add:lang <lang>` creates `<lang>.json` and appends the code to `supportedLocales` in one step; when the code is already listed but its file is missing it just writes the file. It fails only when the file already exists, or when `<lang>` is not a valid BCP-47 tag — `en`, `fil`, `pt-BR`, `zh-Hans`, `sr-Latn-RS` are accepted, an unregistered subtag (`en-QQ`, `zh-Hanx`) is rejected as a typo, and your spelling is preserved rather than canonicalised. `remove:lang` deletes the file and drops the code from the list, so an orphan file or a listed-but-missing locale can both be cleaned up.
 - `add:key` writes the `-v <text>` value verbatim to the default locale and a translation to every other locale. A failed translation logs a warning and stores `""`. Rejects existing keys (use `update:key`) and structural conflicts.
 - `update:key` targets the default locale unless `-l` or `-s`. `-l` writes one locale as-is; `-s` translates the new value to all other locales (`-l` wins if both are given). Fails if the key is absent in the locales it would update.
-- `validate` compares each non-default locale to the default: missing keys are added **translated from the default locale's value**, extra keys deleted, type-mismatched values re-translated (or `""` when the source is empty/non-string). Translation failures fall back to `""` with a warning.
-- `clean:unused` deletes keys absent from the source scan (default glob `src/**/*.{ts,tsx,js,jsx,html}`, which suits JS/web projects only). For PHP, .NET, or Python layouts pass `--files` explicitly (e.g. `resources/views/**/*.blade.php`, `Views/**/*.cshtml`) and set `usagePatterns` to match that stack's calls (e.g. `__\\(['"](?<key>.*?)['"]\\)` for Laravel, `@Localizer\\["(?<key>.*?)"\\]` for Razor) — an empty or non-matching pattern set makes every key look unused. Stale or narrow `usagePatterns` cause data loss — always dry-run and review the key list.
-- `check:translations` is static and provider-free. Default glob `**/*.{html,htm,vue,cshtml,twig,jinja,jinja2,j2,jsx,tsx,js,ts,blade.php}` (ignores `node_modules`, `dist`, `build`, `coverage`, `vendor`, `obj`, `bin`, `.venv`, `venv`, `__pycache__`). Works without a config; with one, its `usagePatterns` are applied in addition to the built-in recognition. Checks rendered text plus `title`, `alt`, `placeholder`, `aria-label`, `aria-description`, `label`, and button input values; respects translation expressions (`t()`, `$t()`, Angular pipes/directives, Vue `v-t`/`i18n-t`, React `Trans`/`FormattedMessage`) and `i18n-<attr>` exemptions. Server-side templates are preprocessed first: Razor `.cshtml` (`@Localizer[...]`, directives, code blocks), Blade `*.blade.php` (`{{ __('key') }}`, `@lang`, `@php`), Twig `.twig` (`|trans`, `{% trans %}`), and Django/Jinja `{% trans %}`/`{% blocktrans %}` in `.html`/`.htm`/`.jinja`/`.j2`. Blazor `.razor` components and plain `.php` files (non-Blade) are not scanned.
-- `detect` only probes common JS/web locale directories (`locales`, `src/locales`, `src/assets/i18n`, `src/i18n`, `public/locales`, `assets/i18n`, `translations`, `src/translations`, `i18n`). For any other catalog layout (`lang/`, `Resources/`, `locale/`, `wwwroot/locales`) run `init --locales-path <dir>` directly.
+- `validate` compares each non-default locale to the default: missing keys are added **translated from the default locale's value**, extra keys deleted, type-mismatched values re-translated. A non-string source value (number, boolean, `null`) is copied verbatim instead — it needs no translation and copying keeps the type — and an empty source stays `""`. Translation failures fall back to `""` with a warning.
+- `clean:unused` deletes keys absent from the source scan (default glob `src/**/*.{ts,tsx,js,jsx,html}`, which suits JS/web projects only). For PHP, .NET, or Python layouts pass `--files` explicitly (e.g. `resources/views/**/*.blade.php`, `Views/**/*.cshtml`) and set `usagePatterns` to match that stack's calls (e.g. `__\\(['"](?<key>.*?)['"]\\)` for Laravel, `@Localizer\\["(?<key>.*?)"\\]` for Razor) — an empty or non-matching pattern set makes every key look unused. Stale or narrow `usagePatterns` cause data loss — always dry-run and review the key list. A `--files` glob that matches no files fails (exit 1) instead of reporting every key as unused. The plan lists only the first 20 keys, so on a large catalog run `clean:unused --report <file>` (or `--json`) first: those modes print every unused key and delete nothing, then rerun with `--yes` to apply.
+- `check:translations` is static and provider-free. Default glob `**/*.{html,htm,vue,cshtml,twig,jinja,jinja2,j2,jsx,tsx,js,ts,blade.php}` (ignores `node_modules`, `dist`, `build`, `out`, `coverage`, `vendor`, `obj`, `bin`, `target`, `Pods`, `.venv`, `venv`, `__pycache__`, `.git`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.angular`, `.turbo`, `.cache`, `.parcel-cache`, `.gradle`). Works without a config; with one, its `usagePatterns` are applied in addition to the built-in recognition. Checks rendered text plus `title`, `alt`, `placeholder`, `aria-label`, `aria-description`, `label`, and button input values; respects translation expressions (`t()`, `$t()`, Angular pipes/directives, Vue `v-t`/`i18n-t`, React `Trans`/`FormattedMessage`) and `i18n-<attr>` exemptions. Server-side templates are preprocessed first: Razor `.cshtml` (`@Localizer[...]`, directives, code blocks), Blade `*.blade.php` (`{{ __('key') }}`, `@lang`, `@php`), Twig `.twig` (`|trans`, `{% trans %}`), and Django/Jinja `{% trans %}`/`{% blocktrans %}` in `.html`/`.htm`/`.jinja`/`.j2`. Blazor `.razor` components and plain `.php` files (non-Blade) are not scanned. Each reported file comes with up to `--limit` (default 5) `line: snippet` pointers — these are best-effort, so open the file to confirm before editing. Output is capped at 100 files; use `--json` or `--report <file>` for the complete, machine-readable list. A file that cannot be read or parsed (e.g. a Vue SFC with `lang="pug"`) is listed under `Skipped` and the scan continues — review those by hand.
+- `detect` only probes common JS/web locale directories (`locales`, `src/locales`, `src/assets/i18n`, `src/i18n`, `public/locales`, `assets/i18n`, `translations`, `src/translations`, `i18n`). For any other catalog layout (`lang/`, `Resources/`, `locale/`, `wwwroot/locales`) run `init --locales-path <dir>` directly. Only `<name>.json` files whose name passes the same BCP-47 check as `add:lang` are treated as locales, so `detect` never suggests a code `add:lang` would refuse.
 - Structural conflicts (a key path being both a value and an object) are rejected; resolve them by hand.
 - Invalid JSON cannot be auto-fixed — read the error, fix the file, rerun.
 - `--no-translate` skips all provider calls and fills new values with `""`; useful offline or when you plan to translate manually.
@@ -117,6 +119,7 @@ node "$I18N" validate --yes --base-url http://localhost:11434/v1 --model llama3.
 - **`--model` is required** with a custom endpoint (no default model is assumed), and using a base URL without `--provider` selects `openai` automatically.
 - A malformed endpoint (bad URL, credentials, missing `--model`) fails with exit 1 before anything is written; `--dry-run` never contacts the endpoint.
 - A server that is unreachable or returns an error is a **warning, not a failure**: `add:key`/`validate` store `""`, `update:key --sync` keeps the old value, and the command still exits 0. Read the `⚠ Failed to translate` lines before telling the user the locales are in sync, then rerun or fix the empty values.
+- Requests time out after 30s and are retried up to 3 attempts (with backoff, honouring `Retry-After`) on timeouts, network errors and 429/5xx, so a hung server cannot stall a run forever. Translation runs 4 requests at a time; expect `failed after 3 attempts` in a warning when an endpoint is genuinely down.
 
 ## Without Node (agent-native fallback)
 
@@ -217,3 +220,4 @@ node "$I18N" check:translations --ci    # exit 1 when any file is reported
 ## Reference
 
 - `references/commands.md` — full flag matrix, exact command semantics, config schema, provider and base-URL rules, scanner details, error messages. Read when a flag or edge case is unclear.
+- `tests/*.test.mjs` — regression suite for the scripts (`node --test tests/*.test.mjs` from the skill directory). Not needed for i18n work; run it after editing anything under `scripts/`. Tests strip provider keys and use a local HTTP server, so they make no real API calls.

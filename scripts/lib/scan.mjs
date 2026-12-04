@@ -84,6 +84,53 @@ export function collectUsedKeys(content, patterns) {
   return keys;
 }
 
+// ---------- locating findings ----------
+
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#|<!--|\{#|\{\{--|@\*|--)/;
+
+/**
+ * Best-effort `path:line` pointers for a file already reported by
+ * `hasUntranslatedText`. Detection stays authoritative at file level; this
+ * re-runs the same detector per line so callers get somewhere to look. Lines
+ * inside multi-line comments or `{% trans %}`/`@php` blocks can appear here.
+ */
+export function findUntranslatedLines(file, content, patterns = [], limit = 20) {
+  const lower = file.toLowerCase();
+  const extension = lower.endsWith(".blade.php") ? ".blade.php" : path.extname(lower);
+  const findings = [];
+
+  const lines = content.split(/\r?\n/);
+
+  for (let index = 0; index < lines.length && findings.length < limit; index += 1) {
+    const line = lines[index];
+    if (!line.trim() || !hasWords(line) || COMMENT_LINE.test(line)) continue;
+
+    let flagged = false;
+    try {
+      flagged = lineHasUntranslatedText(extension, line, patterns);
+    } catch {
+      flagged = false;
+    }
+    if (!flagged) continue;
+
+    findings.push({ line: index + 1, text: line.trim().slice(0, 160) });
+  }
+
+  return findings;
+}
+
+function lineHasUntranslatedText(extension, line, patterns) {
+  if (extension === ".blade.php") {
+    return hasUntranslatedTemplateText("blade", line, patterns);
+  }
+  if (extension === ".vue") return hasUntranslatedHtmlText(line, patterns, false);
+
+  const dialect = TEMPLATE_EXTENSIONS[extension];
+  if (dialect) return hasUntranslatedTemplateText(dialect, line, patterns);
+
+  return hasUntranslatedJsxText(line, patterns, extension !== ".ts");
+}
+
 // ---------- shared helpers ----------
 
 export function hasWords(value) {

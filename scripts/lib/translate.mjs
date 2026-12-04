@@ -1,6 +1,85 @@
 import { fail, resolveApiKey } from "./core.mjs";
 
 const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_ATTEMPTS = 3;
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+/** Kept low: providers rate-limit, and interleaved warnings stay readable. */
+export const TRANSLATE_CONCURRENCY = 4;
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function backoffMs(attempt, response) {
+  const retryAfter = Number(response?.headers?.get?.("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(retryAfter * 1000, 10_000);
+  }
+  return 500 * 2 ** (attempt - 1);
+}
+
+/**
+ * Retries timeouts, network errors and 429/5xx. Returns the final response so
+ * callers keep producing their own status-specific message; throws only when
+ * every attempt failed to get a response at all.
+ */
+async function fetchWithRetry(url, options, context) {
+  let lastReason = "no response";
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+    } catch (error) {
+      lastReason =
+        error?.name === "TimeoutError"
+          ? `no response within ${REQUEST_TIMEOUT_MS / 1000}s`
+          : error?.message || String(error);
+
+      if (attempt === MAX_ATTEMPTS) {
+        fail(`${context} failed after ${MAX_ATTEMPTS} attempts (${lastReason}).`);
+      }
+      await delay(backoffMs(attempt));
+      continue;
+    }
+
+    if (
+      response.ok ||
+      !RETRYABLE_STATUS.has(response.status) ||
+      attempt === MAX_ATTEMPTS
+    ) {
+      return response;
+    }
+
+    await delay(backoffMs(attempt, response));
+  }
+
+  fail(`${context} failed after ${MAX_ATTEMPTS} attempts (${lastReason}).`);
+}
+
+/** Runs `worker` over `items` with at most `limit` requests in flight, in input order. */
+export async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  const runners = Array.from(
+    { length: Math.min(Math.max(1, limit), items.length) },
+    async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index], index);
+      }
+    }
+  );
+
+  await Promise.all(runners);
+  return results;
+}
 
 /** Credentials in a URL would leak into logs and process listings. */
 function redactCredentials(value) {
@@ -122,24 +201,28 @@ function openaiTranslator(flags) {
     name: "openai",
     async translate({ text, targetLocale, sourceLocale }) {
       const sourcePart = sourceLocale ? ` from ${sourceLocale}` : "";
-      const response = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model,
-          temperature: 0.3,
-          messages: [
-            {
-              role: "system",
-              content:
-                `You are a professional translator. Translate the given text${sourcePart} ` +
-                `to ${targetLocale}. Return ONLY the translated text, nothing else. ` +
-                `Do not add quotes, explanations, or any extra formatting.`
-            },
-            { role: "user", content: text }
-          ]
-        })
-      });
+      const response = await fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.3,
+            messages: [
+              {
+                role: "system",
+                content:
+                  `You are a professional translator. Translate the given text${sourcePart} ` +
+                  `to ${targetLocale}. Return ONLY the translated text, nothing else. ` +
+                  `Do not add quotes, explanations, or any extra formatting.`
+              },
+              { role: "user", content: text }
+            ]
+          })
+        },
+        `OpenAI request to ${url}`
+      );
 
       if (!response.ok) {
         fail(
@@ -181,7 +264,7 @@ function googleTranslator() {
 }
 
 async function translateGoogleCloud(text, targetLocale, sourceLocale, apiKey) {
-  const response = await fetch(
+  const response = await fetchWithRetry(
     "https://translation.googleapis.com/language/translate/v2",
     {
       method: "POST",
@@ -195,7 +278,8 @@ async function translateGoogleCloud(text, targetLocale, sourceLocale, apiKey) {
         format: "text",
         ...(sourceLocale && sourceLocale !== "auto" ? { source: sourceLocale } : {})
       })
-    }
+    },
+    "Google Cloud Translation request"
   );
 
   if (!response.ok) {
@@ -225,8 +309,10 @@ async function translateGoogleUnofficial(text, targetLocale, sourceLocale) {
     q: text
   });
 
-  const response = await fetch(
-    `https://translate.googleapis.com/translate_a/single?${params.toString()}`
+  const response = await fetchWithRetry(
+    `https://translate.googleapis.com/translate_a/single?${params.toString()}`,
+    undefined,
+    "Google Translate request"
   );
 
   if (!response.ok) {

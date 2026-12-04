@@ -13,6 +13,7 @@ scripts/i18n.mjs          CLI entry point
 scripts/lib/core.mjs      config, .env resolution, glob, flatten/nested rebuild, file IO
 scripts/lib/translate.mjs OpenAI / Google Cloud / unofficial Google / custom base URL
 scripts/lib/scan.mjs      hardcoded-text scanner (HTML, Vue, JSX/TSX, Angular, Razor, Blade, Twig, Django)
+tests/                    node --test suite: CLI behavior + provider resilience
 ```
 
 ## Install
@@ -59,6 +60,10 @@ Always dry-run first: mutating commands print a plan and exit 2 without `--yes`.
 
 Common flags: `-y/--yes`, `--dry-run`, `--ci`, `-f/--force`, `-p/--provider`, `--model`, `--base-url`, `--no-translate`, `--config`.
 
+Output flags: `--json` and `--report <file>` return the complete machine-readable result of `check:translations` and `clean:unused`; on `clean:unused` they are review-only and delete nothing. `--limit <n>` caps the `line: snippet` pointers listed per file (default 5).
+
+Locale codes are BCP-47 tags — `en`, `fil`, `pt-BR`, `zh-Hans`, `sr-Latn-RS`. Unregistered subtags (`en-QQ`) are rejected as likely typos, and your spelling is preserved rather than canonicalised.
+
 ## Translation providers
 
 | Setup | How |
@@ -74,6 +79,8 @@ node "$I18N" validate --yes --base-url http://localhost:11434/v1 --model llama3.
 
 A custom base URL needs no API key and no `--provider`, and keys are read only from the environment or `.env` files — never passed as flags, never printed.
 
+Requests time out after 30s and retry up to 3 times with exponential backoff (honouring `Retry-After`), with at most 4 translations in flight. A locale that still fails logs a warning and receives the documented fallback instead of aborting the whole run.
+
 ## Project types
 
 Works in any stack whose catalogs are `<locale>.json` files: JS/TS, Vue, React, Angular, Laravel/Lumen, ASP.NET Core with JSON localization, Django/Flask/FastAPI with JSON files, static sites. Not supported: `.resx`, gettext `.po`/`.mo`, PHP array catalogs, YAML, XLIFF — convert to JSON first.
@@ -85,6 +92,14 @@ Works in any stack whose catalogs are `<locale>.json` files: JS/TS, Vue, React, 
 | 0 | success, dry run, clean scan, or nothing to do |
 | 1 | error (unsupported runtime, bad config/JSON, failed CI check, unknown command) |
 | 2 | plan printed, changes need `--yes` |
+
+## Tests
+
+```bash
+node --test tests/*.test.mjs
+```
+
+39 tests covering CLI behavior (flag parsing, scanning, key sync, exit codes, locale validation) and provider resilience (retries, backoff, concurrency cap, unreachable endpoint). Each test builds a temporary project and the provider tests serve from a local HTTP server on an ephemeral port; `OPENAI_API_KEY`, `GOOGLE_API_KEY`, and `OPENAI_BASE_URL` are stripped from the environment so no suite can reach a real endpoint. Pass the glob, not the directory: `node --test tests/` fails to resolve on Node 25.
 
 ## Relationship to the npm package
 

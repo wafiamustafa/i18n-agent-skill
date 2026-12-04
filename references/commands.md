@@ -3,7 +3,7 @@
 Self-contained replacement for the `i18n-ai-cli` npm package. Entry point: `scripts/i18n.mjs` next to `SKILL.md`. Requires Node >= 18 (global `fetch`). No dependencies, no install step. Every command except `help` checks the runtime first and exits 1 with `Node 18 or newer ... required` before touching files when that check fails — see "Without Node" under Manual Fallbacks.
 
 ```bash
-I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"
+I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"   # folder name varies by install
 node "$I18N" <command> [arguments] [flags]
 ```
 
@@ -21,6 +21,9 @@ All examples assume the project root containing `i18n-cli.config.json`. The conf
 | `--model <name>` | OpenAI model, default `gpt-3.5-turbo` (required with `--base-url`) |
 | `--base-url <url>` | OpenAI-compatible endpoint; also reads `OPENAI_BASE_URL` |
 | `--no-translate` | Skip providers; write `""` for values that would be translated |
+| `--json` | Machine-readable report on stdout (`clean:unused`, `check:translations`); review-only, mutates nothing |
+| `--report <file>` | Write the same complete report to a path instead of stdout; review-only |
+| `--limit <n>` | `check:translations` only: `line: snippet` pointers per file, default 5 |
 | `--config <path>` | Config file path |
 
 Notes:
@@ -28,6 +31,7 @@ Notes:
 - `--dry-run` returns before any translator is created, so it is safe offline and free of API usage.
 - Errors print as `Error: <message>` and exit 1.
 - Boolean flags reject `=value`; positional keys may contain dots. Quote globs and values.
+- A value that starts with `-` needs the inline form (`--value="-5 items"`); a bare `--value -5` is only accepted when the token is not itself a recognisable flag. Clustered short flags must end with the value flag: `-yv "<text>"` works, `-vy "<text>"` fails rather than silently storing `true`.
 
 ## Commands
 
@@ -52,7 +56,7 @@ node "$I18N" detect [--config <path>]
 ```
 
 - If a config exists, prints its resolved contents.
-- Otherwise scans common directories (`locales`, `src/locales`, `src/assets/i18n`, `src/i18n`, `public/locales`, `assets/i18n`, `translations`, `src/translations`, `i18n`), picks the one with the most `<locale>.json` files, and suggests a config plus the exact `init` command. Read-only.
+- Otherwise scans common directories (`locales`, `src/locales`, `src/assets/i18n`, `src/i18n`, `public/locales`, `assets/i18n`, `translations`, `src/translations`, `i18n`), picks the one with the most `<locale>.json` files, and suggests a config plus the exact `init` command. Read-only. Only filenames that pass the same BCP-47 check as `add:lang` count as locale files.
 - Non-JS layouts (`lang/`, `Resources/`, `locale/`, `wwwroot/locales`) are not probed; run `init --locales-path <dir>` directly for those.
 
 ## Project Types
@@ -74,11 +78,14 @@ node "$I18N" config
 node "$I18N" add:lang <lang> [--from <locale>]
 ```
 
-- Validates the code against ISO 639-1 (`en`, `pt-BR` accepted).
+- Validates `<lang>` as a BCP-47 tag: 2–3 letter language, optional 4-letter script, optional 2-letter or 3-digit region. So `en`, `fil`, `pt-BR`, `zh-Hans`, and `sr-Latn-RS` are all accepted, while a malformed tag (`english`, `pt_BR`) or an unregistered subtag (`en-QQ`, `zh-Hanx`) is rejected as a likely typo.
+- Your spelling is kept as-is for the filename and the config entry — `pt-br` is not rewritten to `pt-BR`, even though `Intl` would canonicalise it.
+- `detect` uses the same check on `<localesPath>/*.json` filenames, so it never suggests a locale that `add:lang` would refuse.
 - Creates `<localesPath>/<lang>.json` and, when the code is not listed yet, appends it to `supportedLocales` in the config. Both happen in one `--yes` run.
 - If the code is already listed but the file is missing (e.g. `init --locales` output was hand-edited, or a file was deleted), only the file is written and the config is left byte-identical.
 - With `--from <locale>`, clones that locale's content (the base file must exist); otherwise `{}`.
 - Fails when `<lang>.json` already exists. If the config write fails after the file is created, the new file is removed again so config and files never disagree.
+- Rewriting the config re-serialises it with 2-space indentation and a trailing newline: existing keys and unrecognised fields keep their place and value, but a config formatted differently is reformatted. Same for `remove:lang`.
 
 ### remove:lang
 
@@ -132,10 +139,11 @@ Compares every non-default locale against the default locale:
 
 | Issue | Detection | Fix |
 |-------|-----------|-----|
-| Missing key | In default, absent in target | Added with a translation of the default locale's value; `""` if the source is empty/non-string or translation fails |
+| Missing key | In default, absent in target | Added with a translation of the default locale's value; `""` if the source is empty or translation fails |
 | Extra key | In target, absent in default | Deleted |
 | Type mismatch | Same key, different `typeof` | Re-translated from the default value, same fallback |
 
+- A non-string default value (number, boolean, `null`) is copied verbatim instead of translated: no provider call, and the target ends up with the same `typeof` as the default.
 - Prints a per-locale report (first 10 items per category) and a fix plan with the provider label.
 - `--dry-run`: report and plan only, exit 0.
 - `--ci` without `--yes`: report and plan, then exit 1 (even with `--dry-run`). This is the CI gate.
@@ -152,7 +160,10 @@ node "$I18N" clean:unused [--files <glob>]
 - Scans files (default `src/**/*.{ts,tsx,js,jsx,html}`) with the config's `usagePatterns` (global regexes; key comes from a named `key` group or the first capture group).
 - Keys present in the default locale but never matched are unused; prints up to 20 plus a count, then removes them from all locales after confirmation.
 - Fails when `usagePatterns` is empty.
+- Fails when the `--files` glob matches no files, in every mode including `--json`/`--report`: an empty scan would mark the whole catalog unused.
 - Data-loss risk: stale or narrow patterns mark live keys as unused. Always `--dry-run` first.
+- A source file that cannot be read aborts the whole run (exit 1) rather than being skipped: keys used only in that file would otherwise look unused and get deleted. `check:translations` skips and reports such files instead, since it only reports.
+- Human output lists only the first 20 unused keys, so review the complete list with `--json` (stdout) or `--report <file>` before deleting. Both are review-only: they print or write `{ scannedFiles, usedKeys, unusedKeys, removeFrom }` and remove nothing, then rerun with `--yes` to apply.
 - The default glob fits JS/web projects only. For PHP, .NET, or Python layouts pass `--files` explicitly (e.g. `--files "resources/views/**/*.blade.php"`, `--files "Views/**/*.cshtml"`) and set `usagePatterns` to that stack's translation calls (`__\\(['"](?<key>.*?)['"]\\)` for Laravel, `@Localizer\\["(?<key>.*?)"\\]` for Razor, `_\\(['"](?<key>.*?)['"]\\)` for gettext-style code). Patterns that match nothing make every key look unused.
 
 ### check:translations
@@ -162,13 +173,16 @@ node "$I18N" check:translations [--files <glob>] [--ci]
 ```
 
 - Static, read-only scan; no providers. Config is optional; `usagePatterns` are loaded when present and applied in addition to the built-in recognition (without a config, `t()`/`$t()` and the other translation mechanisms are still recognized inside markup and expressions).
-- Default glob `**/*.{html,htm,vue,cshtml,twig,jinja,jinja2,j2,jsx,tsx,js,ts,blade.php}`; ignores `node_modules`, `dist`, `build`, `coverage`, `vendor`, `obj`, `bin`, `.venv`, `venv`, `__pycache__`. Quote the glob.
+- Default glob `**/*.{html,htm,vue,cshtml,twig,jinja,jinja2,j2,jsx,tsx,js,ts,blade.php}`; ignores `node_modules`, `dist`, `build`, `out`, `coverage`, `vendor`, `obj`, `bin`, `target`, `Pods`, `.venv`, `venv`, `__pycache__`, `.git`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.angular`, `.turbo`, `.cache`, `.parcel-cache`, `.gradle`. Quote the glob.
 - Reports supported files with hardcoded UI text. Supported extensions: `.html`, `.htm`, `.vue`, `.cshtml`, `.twig`, `.jinja`, `.jinja2`, `.j2`, `.jsx`, `.tsx`, `.js`, `.ts`, and `*.blade.php`. For `.ts`, only Angular inline `@Component({ template })` strings are inspected (no JSX parsing). Plain `.php` files other than `*.blade.php` are not scanned.
 - Checks rendered text, plus `title`, `alt`, `placeholder`, `aria-label`, `aria-description`, `label`, and `value` on button/submit/reset inputs.
 - Recognizes translation mechanisms: `t()`, `$t()`, Angular `translate` pipe/directive and `i18n`/`i18n-<attr>` markers, Vue `v-t`/`v-text`/`v-html`/`i18n-t`/`[translate]`/`transloco`, React `Trans`/`FormattedMessage`/`FormattedHTMLMessage`. Skips comments, `script`/`style`, and non-literal expressions. Checks Angular inline `@Component({ template: "..." })`.
 - Server-side templates are preprocessed before checking: Razor directives, `@{ }`/`@code`/`@functions` blocks, control flow, `@Model`/`@Localizer[...]` expressions, and `@* *@` comments are removed (`@("literal")` counts as rendered text); Blade `{{-- --}}`, `@php`, `@verbatim`, directives, and `@lang`/`@choice` are removed, echoes are literal-checked with `__()`/`trans()` treated as translated; Twig/Django comments (`{# #}`), tags, `{% trans %}`/`{% blocktrans %}`/`{% comment %}`/`{% verbatim %}` blocks, and `|trans`/`{{ _("...") }}` outputs are treated as translated. `.html`/`.htm` use the Django/Jinja dialect, so `{% ... %}` tags never count as text. Blazor `.razor` components are not scanned.
 - Vue SFCs: only the `<template>` block is scanned; a non-HTML `lang` throws `Unsupported Vue template language`.
 - With `--ci`, exits 1 when any file is reported. Clean scans and zero matches exit 0.
+- Each reported file is followed by up to `--limit <n>` (default 5) `line: snippet` pointers. These are best-effort: detection is decided per file by the full dialect-aware scan, then the same detector is re-run line by line, so a line inside a multi-line comment or `{% trans %}`/`@php` block can be listed. Open the file to confirm before editing.
+- At most 100 files are listed; `... and N more file(s)` means use `--json` or `--report <file>` for everything. `--json` prints `{ scanned, reported, skipped, files: [{ file, findings: [{ line, text }] }], skipped: [{ file, reason }] }` on stdout with no other output, and still exits 1 under `--ci` when files are reported.
+- A file that cannot be checked (for example a Vue SFC with `lang="pug"`) no longer aborts the run: it is collected and printed under `Skipped N file(s) that could not be checked` (first 10, with the reason) while the rest of the scan continues and the exit code stays 0. Review those files by hand.
 
 ## Configuration Schema
 
@@ -226,6 +240,8 @@ OpenAI: `POST <base>/chat/completions` with base `https://api.openai.com/v1` by 
 | Selection | A configured base URL selects OpenAI when `--provider` is omitted, and `config`/plan output labels it `openai (custom endpoint <url>)`. `--provider google` still uses Google and ignores the base URL. |
 | Errors | Malformed input (non-http(s) scheme, unparseable URL, embedded credentials, missing `--model`) exits 1 before any file is written, and the URL is echoed with credentials redacted. |
 | Mid-run failures | An unreachable or erroring server is a warning, not an error: `add:key`/`validate` store `""`, `update:key --sync` keeps the existing value, exit stays 0. `--dry-run` never contacts the endpoint. |
+| Retries and timeouts | Every request aborts after 30s (`AbortSignal.timeout`) and is retried up to 3 attempts on timeouts, network errors and 408/425/429/5xx, with exponential backoff (0.5s, 1s) that honours `Retry-After` up to 10s. Exhausted retries surface as `<context> failed after 3 attempts (<reason>)` inside the usual per-key warning. Non-retryable statuses (401, 403, 404, 400) fail immediately with the provider-specific message. |
+| Concurrency | Up to 4 translations are in flight at once (`TRANSLATE_CONCURRENCY`), preserving result order. A 300-key × 5-locale `validate` therefore issues ~1500 requests 4 at a time rather than serially. |
 
 The unofficial Google endpoint is limited to personal, non-commercial use; commercial use requires `GOOGLE_API_KEY`.
 
