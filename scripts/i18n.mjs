@@ -23,7 +23,8 @@ import {
   TRANSLATE_CONCURRENCY,
   createTranslator,
   mapWithConcurrency,
-  providerLabel
+  providerLabel,
+  translateMany
 } from "./lib/translate.mjs";
 import {
   collectUsedKeys,
@@ -33,6 +34,7 @@ import {
 } from "./lib/scan.mjs";
 
 const SCRIPT = process.argv[1] ?? "i18n.mjs";
+const UPSTREAM_BASELINE = "i18n-ai-cli 1.0.14 (source 337f3882b09d2069f2e41606f43775fce990aa2d)";
 
 // BCP-47 shape: language (2-3 letters), optional script (4 letters), optional
 // region (2 letters or 3 digits) — covers en, pt-BR, zh-Hans, sr-Latn-RS, fil.
@@ -877,27 +879,18 @@ async function validate(_positionals, flags) {
     if (!translator) {
       for (const key of keysToTranslate) localeFlat[key] = "";
     } else {
-      const results = await mapWithConcurrency(
-        keysToTranslate,
-        TRANSLATE_CONCURRENCY,
-        async (key) => {
-          try {
-            return await translate(
-              translator,
-              referenceFlat[key],
-              report.locale,
-              defaultLocale
-            );
-          } catch (error) {
-            console.log(
-              `    ⚠ Failed to translate "${key}" to ${report.locale}: ${error.message}`
-            );
-            return "";
-          }
-        }
+      const results = await translateMany(
+        translator,
+        keysToTranslate.map((key) => referenceFlat[key]),
+        report.locale,
+        defaultLocale
       );
       keysToTranslate.forEach((key, index) => {
-        localeFlat[key] = results[index];
+        const result = results[index];
+        if (result.error) {
+          console.log(`    Failed to translate "${key}" to ${report.locale}: ${result.error.message}`);
+        }
+        localeFlat[key] = result.error ? "" : result.text;
       });
     }
 
@@ -1132,6 +1125,7 @@ Usage:
 
 Requires Node >= ${MIN_NODE_MAJOR} with global fetch. Without a compatible Node, use the
 "Without Node" fallback in SKILL.md and edit the locale JSON files directly.
+Upstream reference: ${UPSTREAM_BASELINE}. See the skill documentation for intentional differences.
 
 Commands:
   init                       Create ${CONFIG_FILE_NAME} and an empty file per locale

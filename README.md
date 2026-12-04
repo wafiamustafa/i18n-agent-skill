@@ -1,110 +1,96 @@
 # i18n agent skill
 
-A dependency-free [AI agent skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills) for managing JSON i18n locale files in any project. Bundled Node scripts reproduce the [`i18n-ai-cli`](https://www.npmjs.com/package/i18n-ai-cli) workflow — add, translate, sync, validate, clean — with no `npm install`, no `npx`, and no package added to the target project.
+A dependency-free [AI agent skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills) for managing JSON i18n locale files. Bundled Node scripts adapt the [`i18n-ai-cli`](https://www.npmjs.com/package/i18n-ai-cli) workflow — add, translate, sync, validate, clean — without `npm install`, `npx`, or a package in the target project.
 
-The agent reads `SKILL.md`, runs the scripts with `node`, and gets deterministic file operations instead of hand-editing locale JSON. Translation can run through OpenAI, Google Cloud, the keyless Google endpoint, or a **local OpenAI-compatible server** so nothing is paid and no catalog content passes through the agent's context window.
+The agent reads `SKILL.md` and runs deterministic file operations with `node`. Translation can use OpenAI, Google Cloud, the unofficial Google endpoint, or an OpenAI-compatible server. A trusted local server can keep provider traffic on the machine; a remote custom endpoint does not offer that guarantee.
 
 ## Layout
 
-```
-SKILL.md                  skill contract: rules, commands, workflows, exit codes
-references/commands.md    full flag matrix, provider rules, scanner details, error table
-scripts/i18n.mjs          CLI entry point
-scripts/lib/core.mjs      config, .env resolution, glob, flatten/nested rebuild, file IO
-scripts/lib/translate.mjs OpenAI / Google Cloud / unofficial Google / custom base URL
-scripts/lib/scan.mjs      hardcoded-text scanner (HTML, Vue, JSX/TSX, Angular, Razor, Blade, Twig, Django)
-tests/                    node --test suite: CLI behavior + provider resilience
+```text
+SKILL.md                  authoritative safety, workflows, provider precedence, fallback, exit codes
+references/commands.md    flag matrix, command semantics, scanner dialects, config schema, API details
+scripts/i18n.mjs          CLI entry point and upstream baseline shown by help
+scripts/lib/core.mjs      config, .env resolution, glob, JSON layout, file IO
+scripts/lib/translate.mjs provider requests and translation safeguards
+scripts/lib/scan.mjs      heuristic hardcoded-text scanner
+tests/                    node --test suite
 ```
 
 ## Install
 
-Clone into the skill directory of whichever agent you use, then point the agent at `SKILL.md`:
+The repository is `i18n-agent-skill`; install its folder as **`i18n-ai-cli`**, matching the skill's metadata name.
 
-| Agent | Path |
-|-------|------|
-| Qoder Desktop | `~/.qoder/skills/i18n-agent-skill` |
-| Claude Code | `~/.claude/skills/i18n-agent-skill` |
-| Cursor / Codex CLI / Gemini CLI | any local path, referenced from `.cursor/rules`, `AGENTS.md`, or equivalent |
-
-Nothing else to install. The content is agent-agnostic: plain markdown plus plain Node.
+| Agent | Example installation path |
+|-------|---------------------------|
+| Qoder Desktop | `~/.qoder/skills/i18n-ai-cli` |
+| Claude Code | `~/.claude/skills/i18n-ai-cli` |
+| Cursor / Codex CLI / Gemini CLI | A local `i18n-ai-cli` folder referenced from `.cursor/rules`, `AGENTS.md`, or equivalent |
 
 ```bash
-git clone git@github.com:wafiamustafa/i18n-agent-skill.git ~/.qoder/skills/i18n-agent-skill
+git clone git@github.com:wafiamustafa/i18n-agent-skill.git "$HOME/.qoder/skills/i18n-ai-cli"
 ```
+
+For a project-level Qoder install, use `<project>/.qoder/skills/i18n-ai-cli`. Resolve script paths from the installed `SKILL.md`; no package installation is required.
+
+The Markdown and Node scripts are portable across agent hosts, but hosts may ignore optional `when_to_use` or `tools` metadata. Those fields are hints, not a security guarantee. There is no model override; file tools remain listed for the Node-less workflow.
 
 ## Requirements
 
-Node.js >= 18 (global `fetch`) and nothing else. On a machine without a compatible Node, every command exits 1 before reading or writing anything; `SKILL.md` → *Without Node (agent-native fallback)* tells the agent to perform the same invariants with its own file tools instead of installing a runtime.
+Node.js >=18 with global `fetch`. When compatible Node is unavailable, follow [Without Node](SKILL.md#without-node) with file tools rather than installing a runtime. When the script can run on an incompatible runtime, commands stop before file access; help bypasses the runtime check.
 
-## Quick start
+## Quick Start
 
-Run from the project root that holds `i18n-cli.config.json`:
-
-```bash
-I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"
-
-node "$I18N" detect                                    # find existing locale dirs
-node "$I18N" init --locales-path ./locales --locales en,es,fr   # config + one empty file each
-node "$I18N" add:lang de --from en --yes               # file + supportedLocales in one step
-node "$I18N" add:key welcome.title -v "Welcome"
-node "$I18N" validate --dry-run && node "$I18N" validate --yes
-node "$I18N" check:translations --files "src/**/*.{html,vue,tsx}"
-node "$I18N" clean:unused --dry-run
-```
-
-Always dry-run first: mutating commands print a plan and exit 2 without `--yes`. Commands only touch locales listed in `supportedLocales`; `init`, `add:lang`, and `remove:lang` keep that list and the files in step (they rewrite only the `supportedLocales` array), and `config` reports any drift.
-
-## Commands
-
-`init` · `detect` · `config` · `add:lang` · `remove:lang` · `add:key` · `update:key` · `remove:key` · `validate` · `clean:unused` · `check:translations` · `help`
-
-Common flags: `-y/--yes`, `--dry-run`, `--ci`, `-f/--force`, `-p/--provider`, `--model`, `--base-url`, `--no-translate`, `--config`.
-
-Output flags: `--json` and `--report <file>` return the complete machine-readable result of `check:translations` and `clean:unused`; on `clean:unused` they are review-only and delete nothing. `--limit <n>` caps the `line: snippet` pointers listed per file (default 5).
-
-Locale codes are BCP-47 tags — `en`, `fil`, `pt-BR`, `zh-Hans`, `sr-Latn-RS`. Unregistered subtags (`en-QQ`) are rejected as likely typos, and your spelling is preserved rather than canonicalised.
-
-## Translation providers
-
-| Setup | How |
-|-------|-----|
-| OpenAI | `--provider openai` or any resolvable `OPENAI_API_KEY` |
-| Google Cloud | `--provider google` with `GOOGLE_API_KEY` |
-| No key, no cost | `--provider google` without a key uses the unofficial endpoint (personal, non-commercial use) |
-| Local / self-hosted, no key, offline | `--base-url http://localhost:11434/v1 --model llama3.1` (Ollama, LM Studio, llama.cpp, vLLM) |
+Read [operational safety](SKILL.md#before-you-run-anything), back up affected locales/config, and run from the target project root. For an existing valid config and populated default locale:
 
 ```bash
-node "$I18N" validate --yes --base-url http://localhost:11434/v1 --model llama3.1
+I18N="$HOME/.qoder/skills/i18n-ai-cli/scripts/i18n.mjs"
+node "$I18N" config
+node "$I18N" add:lang de --dry-run
+# Review the plan before applying:
+node "$I18N" add:lang de --yes
+node "$I18N" validate --dry-run
+# Review the repair plan and provider destination before applying:
+node "$I18N" validate --yes --provider openai
 ```
 
-A custom base URL needs no API key and no `--provider`, and keys are read only from the environment or `.env` files — never passed as flags, never printed.
+Create new locales empty when they need translation: `--from en` only clones source content, and validation leaves existing same-type strings untouched. See [recommended workflows](SKILL.md#recommended-workflows) for setup, key updates, local endpoints, and cleanup.
 
-Requests time out after 30s and retry up to 3 times with exponential backoff (honouring `Retry-After`), with at most 4 translations in flight. A locale that still fails logs a warning and receives the documented fallback instead of aborting the whole run.
+Important exceptions: plain `init` writes without `--yes` outside CI; `--report` writes a report file even though locales are untouched. See [result review](SKILL.md#safety-and-result-review) for warnings, empty strings, and translation failures that can still exit 0.
 
-## Project types
+## Usage Reference
 
-Works in any stack whose catalogs are `<locale>.json` files: JS/TS, Vue, React, Angular, Laravel/Lumen, ASP.NET Core with JSON localization, Django/Flask/FastAPI with JSON files, static sites. Not supported: `.resx`, gettext `.po`/`.mo`, PHP array catalogs, YAML, XLIFF — convert to JSON first.
+- [Project types](SKILL.md#project-types) — JSON catalog scope and unsupported formats.
+- [Command/flag reference](references/commands.md#flag-matrix) — exact behavior and options.
+- [Provider selection](SKILL.md#provider-selection) — credentials, precedence, trusted endpoints, commercial use.
+- [API details and batching](references/commands.md#provider-api-details) — request formats, safeguards, retry/concurrency limits.
+- [Scanner dialect matrix](references/commands.md#scanner-dialects-and-details) — supported templates and heuristic limits.
+- [CI and exit codes](SKILL.md#ci-and-exit-codes) — confirmation and check semantics.
 
-## Exit codes
+## Upstream Baseline and Scope
 
-| Code | Meaning |
-|------|---------|
-| 0 | success, dry run, clean scan, or nothing to do |
-| 1 | error (unsupported runtime, bad config/JSON, failed CI check, unknown command) |
-| 2 | plan printed, changes need `--yes` |
+The verified upstream baseline is [`wafiamustafa/i18n-cli`](https://github.com/wafiamustafa/i18n-cli) with `package.json` version **1.0.14** at source revision [`337f3882b09d2069f2e41606f43775fce990aa2d`](https://github.com/wafiamustafa/i18n-cli/tree/337f3882b09d2069f2e41606f43775fce990aa2d). This records source/package metadata, **not a claim that this commit was published to npm**. The entry script's `UPSTREAM_BASELINE` is displayed by `help` for comparison.
+
+This is an agent-oriented reimplementation, not a promise of full or future parity. Deliberate differences include:
+
+- Noninteractive command flags and agent-facing `detect`/`config`, `--model`, `--base-url`, `--no-translate`, and JSON/report options.
+- Config/file synchronization for locale lifecycle operations, preserving unrelated config fields on supported-locale edits.
+- Intl-backed language/script/region validation covering a subset of BCP-47, not every valid tag.
+- A standard-library regex/heuristic scanner instead of upstream Babel/htmlparser2 parsing; dialect details and coverage differ.
+- Explicit timeout/retry handling, bounded concurrency, and provider-specific validation batching; see the reference for the contract.
+- Copying non-string defaults, including numbers, booleans, `null`, and arrays, rather than sending them for translation.
+
+The npm package remains a separate option for environments where installing it is appropriate. Recheck the source baseline and documented differences deliberately when updating this skill.
 
 ## Tests
+
+From the repository or installed skill directory:
 
 ```bash
 node --test tests/*.test.mjs
 ```
 
-39 tests covering CLI behavior (flag parsing, scanning, key sync, exit codes, locale validation) and provider resilience (retries, backoff, concurrency cap, unreachable endpoint). Each test builds a temporary project and the provider tests serve from a local HTTP server on an ephemeral port; `OPENAI_API_KEY`, `GOOGLE_API_KEY`, and `OPENAI_BASE_URL` are stripped from the environment so no suite can reach a real endpoint. Pass the glob, not the directory: `node --test tests/` fails to resolve on Node 25.
-
-## Relationship to the npm package
-
-This skill is a self-contained reimplementation of `i18n-ai-cli`'s behavior for agent use; the package remains the option for developer machines and CI where installing a dependency is acceptable. Provider selection, config semantics, and command behavior are kept aligned with the package.
+The suite covers CLI behavior, scanner fixtures, config/key synchronization, and provider request/resilience paths. It uses temporary projects and local mocked providers on ephemeral ports. These tests exercise the implemented contract, not production provider availability or translation quality. Environment setup is test isolation, not proof that every possible execution is unable to reach the network. Use the file glob rather than `node --test tests/`.
 
 ## License
 
-See [LICENSE](LICENSE). The unofficial Google Translate path is limited to personal, non-commercial use; commercial use requires a Google Cloud API key.
+See [LICENSE](LICENSE). Provider-use requirements are in [Provider Selection](SKILL.md#provider-selection).
