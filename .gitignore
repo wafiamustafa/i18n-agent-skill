@@ -1,0 +1,15 @@
+# Credentials: the scripts read keys from the environment or these files. Never commit them.
+.env
+.env.*
+!.env.example
+
+# Local scratch fixtures created when testing the scripts in this folder
+i18n-cli.config.json
+locales/
+
+node_modules/
+dist/
+coverage/
+*.log
+npm-debug.log*
+.DS_Store

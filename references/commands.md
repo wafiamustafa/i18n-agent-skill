@@ -1,0 +1,267 @@
+# i18n toolbelt — Command Reference
+
+Self-contained replacement for the `i18n-ai-cli` npm package. Entry point: `scripts/i18n.mjs` next to `SKILL.md`. Requires Node >= 18 (global `fetch`). No dependencies, no install step. Every command except `help` checks the runtime first and exits 1 with `Node 18 or newer ... required` before touching files when that check fails — see "Without Node" under Manual Fallbacks.
+
+```bash
+I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"
+node "$I18N" <command> [arguments] [flags]
+```
+
+All examples assume the project root containing `i18n-cli.config.json`. The config path can be overridden with `--config <path>` or `I18N_CLI_CONFIG`.
+
+## Global Options
+
+| Flag | Effect |
+|------|--------|
+| `-y, --yes` | Apply changes |
+| `--dry-run` | Print the plan; no file writes and no provider calls |
+| `--ci` | Non-interactive CI mode; commands that need confirmation fail |
+| `-f, --force` | Overwrite an existing config (`init` only) |
+| `-p, --provider <name>` | `google` or `openai` |
+| `--model <name>` | OpenAI model, default `gpt-3.5-turbo` (required with `--base-url`) |
+| `--base-url <url>` | OpenAI-compatible endpoint; also reads `OPENAI_BASE_URL` |
+| `--no-translate` | Skip providers; write `""` for values that would be translated |
+| `--config <path>` | Config file path |
+
+Notes:
+- Without `--dry-run` and without `--yes`, a mutating command prints its plan and exits 2 with `Confirmation required: Review the plan above, then re-run with --yes to apply.`
+- `--dry-run` returns before any translator is created, so it is safe offline and free of API usage.
+- Errors print as `Error: <message>` and exit 1.
+- Boolean flags reject `=value`; positional keys may contain dots. Quote globs and values.
+
+## Commands
+
+### init
+
+```bash
+node "$I18N" init [--locales-path ./locales] [--default-locale en] \
+  [--locales en,de] [--key-style flat|nested] \
+  [--usage-patterns '["t\\(['\''"](?<key>.*?)['\''"]\\)"]'] [--no-auto-sort] [-f]
+```
+
+- Non-interactive; uses flags and defaults: `./locales`, `en`, `nested`, default usage patterns, `autoSort: true`.
+- Writes `i18n-cli.config.json`, creates the locales directory, and creates `<defaultLocale>.json` containing `{}` when missing.
+- Refuses to overwrite an existing config without `--force`.
+- `defaultLocale` is prepended to `--locales` if missing.
+- Respects `--dry-run` (prints result, writes nothing).
+
+### detect
+
+```bash
+node "$I18N" detect [--config <path>]
+```
+
+- If a config exists, prints its resolved contents.
+- Otherwise scans common directories (`locales`, `src/locales`, `src/assets/i18n`, `src/i18n`, `public/locales`, `assets/i18n`, `translations`, `src/translations`, `i18n`), picks the one with the most `<locale>.json` files, and suggests a config plus the exact `init` command. Read-only.
+- Non-JS layouts (`lang/`, `Resources/`, `locale/`, `wwwroot/locales`) are not probed; run `init --locales-path <dir>` directly for those.
+
+## Project Types
+
+Mutating commands need one catalog format: a directory of `<locale>.json` files at `localesPath`. The stack is irrelevant as long as the catalogs are JSON (JS/TS apps, Laravel/Lumen JSON catalogs, ASP.NET Core with JSON localization, Django/Flask/FastAPI with JSON files, static sites). `.resx`, gettext `.po`/`.mo`, PHP array catalogs (`lang/en/messages.php`), YAML, and XLIFF are not supported — convert to `<locale>.json` first. `check:translations` scans source files of any supported stack regardless of catalog format.
+
+### config
+
+```bash
+node "$I18N" config
+```
+
+- Prints the resolved config, a ✔/✘ status line per supported locale, and the default provider label (`openai (custom endpoint <url>)` when a base URL is set). Read-only.
+
+### add:lang
+
+```bash
+node "$I18N" add:lang <lang> [--from <locale>]
+```
+
+- Validates the code against ISO 639-1 (`en`, `pt-BR` accepted).
+- Creates `<localesPath>/<lang>.json`; with `--from`, clones that locale's content, otherwise `{}`.
+- Fails if the locale is already in `supportedLocales` or the file exists.
+- Does not edit the config. Tell the user to add the locale to `supportedLocales`, then run `validate --yes` to fill it.
+
+### remove:lang
+
+```bash
+node "$I18N" remove:lang <lang>
+```
+
+- Deletes `<localesPath>/<lang>.json`.
+- Blocks deleting `defaultLocale` and locales not in `supportedLocales`.
+- Does not edit the config; remind the user to remove the locale from `supportedLocales`.
+
+### add:key
+
+```bash
+node "$I18N" add:key <key> -v "<value>" [-p <provider>] [--model <name>] [--base-url <url>] [--no-translate]
+```
+
+- Adds the key to every supported locale. The default locale gets `--value` verbatim; other locales get a translation of it.
+- Failed translations log `⚠ Failed to translate to "<locale>": <message>` and store `""`.
+- Rejects keys that exist in any locale (use `update:key`) and structural conflicts.
+
+### update:key
+
+```bash
+node "$I18N" update:key <key> -v "<value>" [-l <locale>] [-s] [-p <provider>] [--model <name>] [--base-url <url>] [--no-translate]
+```
+
+- Without `-l`/`-s`: updates the default locale only.
+- `-l, --locale <locale>`: writes the value as-is to that locale only.
+- `-s, --sync`: translates the new value into all other locales (uses `sourceLocale` = target locale). On translation failure the existing value is kept with a warning.
+- If both `-l` and `-s` are given, `--locale` wins and a warning is printed.
+- Fails when the key is absent in any locale it would update.
+
+### remove:key
+
+```bash
+node "$I18N" remove:key <key>
+```
+
+- Removes the key from every locale that contains it; empty parent objects are pruned in nested mode.
+- Fails when no locale contains the key.
+
+### validate
+
+```bash
+node "$I18N" validate [-p <provider>] [--model <name>] [--base-url <url>] [--no-translate]
+```
+
+Compares every non-default locale against the default locale:
+
+| Issue | Detection | Fix |
+|-------|-----------|-----|
+| Missing key | In default, absent in target | Added with a translation of the default locale's value; `""` if the source is empty/non-string or translation fails |
+| Extra key | In target, absent in default | Deleted |
+| Type mismatch | Same key, different `typeof` | Re-translated from the default value, same fallback |
+
+- Prints a per-locale report (first 10 items per category) and a fix plan with the provider label.
+- `--dry-run`: report and plan only, exit 0.
+- `--ci` without `--yes`: report and plan, then exit 1 (even with `--dry-run`). This is the CI gate.
+- Without `--yes`: exit 2 asking for confirmation.
+- `--yes`: performs translations and rewrites affected locale files.
+- Invalid JSON cannot be auto-fixed; the read fails with an error.
+
+### clean:unused
+
+```bash
+node "$I18N" clean:unused [--files <glob>]
+```
+
+- Scans files (default `src/**/*.{ts,tsx,js,jsx,html}`) with the config's `usagePatterns` (global regexes; key comes from a named `key` group or the first capture group).
+- Keys present in the default locale but never matched are unused; prints up to 20 plus a count, then removes them from all locales after confirmation.
+- Fails when `usagePatterns` is empty.
+- Data-loss risk: stale or narrow patterns mark live keys as unused. Always `--dry-run` first.
+- The default glob fits JS/web projects only. For PHP, .NET, or Python layouts pass `--files` explicitly (e.g. `--files "resources/views/**/*.blade.php"`, `--files "Views/**/*.cshtml"`) and set `usagePatterns` to that stack's translation calls (`__\\(['"](?<key>.*?)['"]\\)` for Laravel, `@Localizer\\["(?<key>.*?)"\\]` for Razor, `_\\(['"](?<key>.*?)['"]\\)` for gettext-style code). Patterns that match nothing make every key look unused.
+
+### check:translations
+
+```bash
+node "$I18N" check:translations [--files <glob>] [--ci]
+```
+
+- Static, read-only scan; no providers. Config is optional; `usagePatterns` are loaded when present and applied in addition to the built-in recognition (without a config, `t()`/`$t()` and the other translation mechanisms are still recognized inside markup and expressions).
+- Default glob `**/*.{html,htm,vue,cshtml,twig,jinja,jinja2,j2,jsx,tsx,js,ts,blade.php}`; ignores `node_modules`, `dist`, `build`, `coverage`, `vendor`, `obj`, `bin`, `.venv`, `venv`, `__pycache__`. Quote the glob.
+- Reports supported files with hardcoded UI text. Supported extensions: `.html`, `.htm`, `.vue`, `.cshtml`, `.twig`, `.jinja`, `.jinja2`, `.j2`, `.jsx`, `.tsx`, `.js`, `.ts`, and `*.blade.php`. For `.ts`, only Angular inline `@Component({ template })` strings are inspected (no JSX parsing). Plain `.php` files other than `*.blade.php` are not scanned.
+- Checks rendered text, plus `title`, `alt`, `placeholder`, `aria-label`, `aria-description`, `label`, and `value` on button/submit/reset inputs.
+- Recognizes translation mechanisms: `t()`, `$t()`, Angular `translate` pipe/directive and `i18n`/`i18n-<attr>` markers, Vue `v-t`/`v-text`/`v-html`/`i18n-t`/`[translate]`/`transloco`, React `Trans`/`FormattedMessage`/`FormattedHTMLMessage`. Skips comments, `script`/`style`, and non-literal expressions. Checks Angular inline `@Component({ template: "..." })`.
+- Server-side templates are preprocessed before checking: Razor directives, `@{ }`/`@code`/`@functions` blocks, control flow, `@Model`/`@Localizer[...]` expressions, and `@* *@` comments are removed (`@("literal")` counts as rendered text); Blade `{{-- --}}`, `@php`, `@verbatim`, directives, and `@lang`/`@choice` are removed, echoes are literal-checked with `__()`/`trans()` treated as translated; Twig/Django comments (`{# #}`), tags, `{% trans %}`/`{% blocktrans %}`/`{% comment %}`/`{% verbatim %}` blocks, and `|trans`/`{{ _("...") }}` outputs are treated as translated. `.html`/`.htm` use the Django/Jinja dialect, so `{% ... %}` tags never count as text. Blazor `.razor` components are not scanned.
+- Vue SFCs: only the `<template>` block is scanned; a non-HTML `lang` throws `Unsupported Vue template language`.
+- With `--ci`, exits 1 when any file is reported. Clean scans and zero matches exit 0.
+
+## Configuration Schema
+
+```json
+{
+  "localesPath": "./locales",
+  "defaultLocale": "en",
+  "supportedLocales": ["en", "de"],
+  "keyStyle": "nested",
+  "usagePatterns": ["t\\(['\"](?<key>.*?)['\"]\\)"],
+  "autoSort": true
+}
+```
+
+Validation rules:
+- `localesPath`: non-empty string.
+- `defaultLocale`: at least 2 characters and present in `supportedLocales`.
+- `supportedLocales`: non-empty array of unique locale codes.
+- `keyStyle`: `"flat"` or `"nested"` (default `"nested"`).
+- `usagePatterns`: array of regex strings; each must compile and contain a capturing group.
+- `autoSort`: default `true`.
+
+File naming: `<localesPath>/<locale>.json`, written with 2-space indentation and a trailing newline; keys sorted recursively when `autoSort` is on. Flattening/unflattening refuses dangerous segments (`__proto__`, `constructor`, `prototype`).
+
+## Provider and API Key Resolution
+
+Selection priority:
+1. `--provider google|openai`
+2. `OPENAI_API_KEY` resolvable, or an OpenAI-compatible base URL configured (`--base-url` / `OPENAI_BASE_URL`) → OpenAI
+3. Google (Cloud Translation when `GOOGLE_API_KEY` is resolvable, otherwise the unofficial `translate.googleapis.com/translate_a/single` endpoint)
+
+Key lookup order, per key:
+1. Shell/CI environment variable
+2. `I18N_CLI_ENV_FILE` path, if set (missing file is an error)
+3. `.env.<mode>.local`
+4. `.env.local` (skipped when mode is `test`)
+5. `.env.<mode>`
+6. `.env`
+
+Mode = `I18N_CLI_ENV` → `NODE_ENV` → `development`. Keys are unprefixed (`OPENAI_API_KEY`, not `VITE_OPENAI_API_KEY`). A defined-but-empty value still counts as resolvable — it selects OpenAI and then fails with `OpenAI API key cannot be empty` when the translator is built (after the plan, before any write).
+
+OpenAI: `POST <base>/chat/completions` with base `https://api.openai.com/v1` by default, temperature `0.3`, system prompt asks for translation only with no extra commentary. Cloud Google: `POST https://translation.googleapis.com/language/translate/v2` with `X-Goog-Api-Key`.
+
+### OpenAI-Compatible Base URLs
+
+`--base-url` (or `OPENAI_BASE_URL`) targets Ollama, LM Studio, llama.cpp server, vLLM, or a proxy — no paid API and no data leaves the machine.
+
+| Rule | Detail |
+|------|--------|
+| Resolution | `--base-url` wins over `OPENAI_BASE_URL`; with neither, the official endpoint is used. |
+| Form | Must parse as http(s). Trailing slashes are stripped; `/chat/completions` is appended unless the URL already ends with it. Typically `http://localhost:11434/v1`. |
+| Rejected | Non-http(s) schemes and URLs embedding credentials (`Error: Invalid OpenAI base URL ...` / `must not embed credentials`); credentials are never echoed back. |
+| Auth | `Authorization: Bearer <OPENAI_API_KEY>` is sent only when a key resolves, so a plain local server needs no key. A key that does resolve is sent even to a custom endpoint (authenticated proxies). |
+| Model | No default is assumed; `--model <name>` is mandatory with a custom base URL. |
+| Selection | A configured base URL selects OpenAI when `--provider` is omitted, and `config`/plan output labels it `openai (custom endpoint <url>)`. `--provider google` still uses Google and ignores the base URL. |
+| Errors | Malformed input (non-http(s) scheme, unparseable URL, embedded credentials, missing `--model`) exits 1 before any file is written, and the URL is echoed with credentials redacted. |
+| Mid-run failures | An unreachable or erroring server is a warning, not an error: `add:key`/`validate` store `""`, `update:key --sync` keeps the existing value, exit stays 0. `--dry-run` never contacts the endpoint. |
+
+The unofficial Google endpoint is limited to personal, non-commercial use; commercial use requires `GOOGLE_API_KEY`.
+
+## Exit Behavior
+
+| Situation | Result |
+|-----------|--------|
+| Success / dry run / clean scan | Exit 0 |
+| Validation, config, JSON, or provider errors | `Error: ...`, exit 1 |
+| Runtime without Node >= 18 / global fetch | `Error: Node 18 or newer with global fetch is required ...`, exit 1, nothing read or written (`help` still works) |
+| Malformed or credential-bearing `--base-url` | `Error: Invalid OpenAI base URL ...`, exit 1 |
+| `validate --ci` without `--yes` when issues exist | `Error: CI mode: validation found N issue(s)`, exit 1 |
+| `check:translations --ci` with reported files | `Error: CI mode: N file(s) contain untranslated text.`, exit 1 |
+| Mutating command without `--yes` | `Confirmation required: ...`, exit 2 |
+| `--ci` mutating command without `--yes` | `Confirmation required: CI mode: ...`, exit 2 |
+
+## Manual Fallbacks
+
+### Without Node (agent-native fallback)
+
+When `node` is unavailable or older than 18, apply the command semantics directly with file tools instead of installing a runtime. Back up the locale directory first, then keep every rule the scripts enforce:
+
+- Treat `defaultLocale` as the source of truth; add or remove keys in **all** `supportedLocales` so key sets stay identical, comparing keys by dotted path (`welcome.title`).
+- When deleting a nested key, drop parent objects that become empty (what `rebuild(..., { prune: true })` does for `remove:key`).
+- Respect `keyStyle`: nested objects (`{"welcome":{"title":"…"}}`) vs dotted flat keys (`"welcome.title"`). When the config is missing, match the existing files.
+- Respect `autoSort` (default `true`): sort keys alphabetically at every level.
+- Write 2-space indentation plus a trailing newline, values as JSON strings, and re-read each file to confirm it parses.
+- Refuse structural conflicts (a path that is both an object and a value): stop and ask rather than picking one.
+- Never edit `i18n-cli.config.json` as part of a locale change; tell the user to update `supportedLocales` after adding or removing a locale file.
+- Preserve placeholders and markup exactly (`{name}`, `{{var}}`, `%s`, `%1$d`, `<b>`, `&nbsp;`); translate into the target language rather than copying the source or leaving `TODO`.
+- Summarize changes per locale (added/removed/updated key counts) instead of dumping values.
+- Skip destructive or heuristic commands in this mode: propose `clean:unused` candidates rather than deleting them, and review template files one by one instead of reproducing the `check:translations` preprocessing.
+
+### When the tool cannot proceed
+
+- Invalid JSON: fix syntax first, then rerun.
+- Structural conflict: a key path is both a value and an object; rewrite that subtree by hand.
+- Unknown or stale `usagePatterns` during `clean:unused`: fix the patterns in the config before deleting anything.
+- Locale present in `supportedLocales` without a file: write `<localesPath>/<locale>.json` containing `{}`, then `validate --yes`. (`add:lang` refuses exactly this case — it only creates a locale that is not yet listed.)
+- Locale file on disk but absent from `supportedLocales`: the scripts ignore it entirely, so commands report success while that file keeps stale values. Add the code to `supportedLocales` and rerun `validate --yes`.
+
+After any manual edit, rerun `validate --dry-run` to confirm consistency.
