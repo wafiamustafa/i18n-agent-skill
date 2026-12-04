@@ -29,7 +29,7 @@ Node is the only requirement — never `npm install`, `npx`, or add a package to
 - Without `--yes` (and without `--dry-run`), commands that change files print the plan and exit with code 2.
 - Commit or back up the locale directory before the first bulk mutation (e.g. `git add -A && git commit` or copy `locales/`).
 - Never print, echo, or commit API keys. Let the scripts read them from the environment or `.env` files.
-- The scripts only touch files listed in `supportedLocales`. They never edit the config: after `add:lang`/`remove:lang`, update `supportedLocales` yourself.
+- The scripts only touch files listed in `supportedLocales`. `init`, `add:lang`, and `remove:lang` keep that list and the files in step (they rewrite only the `supportedLocales` array); no other command writes the config.
 
 ## Configuration
 
@@ -70,8 +70,8 @@ Not supported: `.resx`, gettext `.po`/`.mo`, PHP array catalogs (`lang/en/messag
 | `init` | Create config + default locale file | `--locales-path`, `--default-locale`, `--locales a,b`, `--key-style`, `--usage-patterns '<json>'`, `--no-auto-sort`, `-f` overwrite |
 | `detect` | Suggest config from existing locale dirs | `--config` |
 | `config` | Show resolved config, file status, provider | `--config` |
-| `add:lang <lang>` | Create `<lang>.json` | `--from <locale>` clone |
-| `remove:lang <lang>` | Delete locale file | blocks default locale |
+| `add:lang <lang>` | Create `<lang>.json` and list it | `--from <locale>` clone |
+| `remove:lang <lang>` | Delete locale file and unlist it | blocks default locale |
 | `add:key <key>` | Add key to all locales, translating the value | `-v <text>`, `-p`, `--no-translate` |
 | `update:key <key>` | Update a key | `-v`, `-l <locale>` (as-is), `-s/--sync`, `-p`, `--no-translate` |
 | `remove:key <key>` | Remove key from all locales | — |
@@ -84,7 +84,8 @@ Common flags: `-y/--yes` apply, `--dry-run` plan only, `--ci` fail instead of pr
 ### Behavior That Matters
 
 - The entry script checks the runtime first: without Node >= 18 (global `fetch`) every command exits 1 before reading or writing anything, while `help` still prints. Do not install Node, npm packages, or a Docker image to get past it — use the **Without Node** fallback.
-- `init` is non-interactive: it uses flags/defaults (`./locales`, `en`, `nested`, default patterns, `autoSort: true`), creates the locales dir and `<default>.json` as `{}`, and refuses to overwrite without `-f`.
+- `init` is non-interactive: it uses flags/defaults (`./locales`, `en`, `nested`, default patterns, `autoSort: true`), creates the locales dir and an empty `{}` file for **every** locale it lists, leaves existing locale files untouched, and refuses to overwrite the config without `-f`.
+- `add:lang <lang>` creates `<lang>.json` and appends the code to `supportedLocales` in one step; when the code is already listed but its file is missing it just writes the file. It fails only when the file already exists. `remove:lang` deletes the file and drops the code from the list, so an orphan file or a listed-but-missing locale can both be cleaned up.
 - `add:key` writes the `-v <text>` value verbatim to the default locale and a translation to every other locale. A failed translation logs a warning and stores `""`. Rejects existing keys (use `update:key`) and structural conflicts.
 - `update:key` targets the default locale unless `-l` or `-s`. `-l` writes one locale as-is; `-s` translates the new value to all other locales (`-l` wins if both are given). Fails if the key is absent in the locales it would update.
 - `validate` compares each non-default locale to the default: missing keys are added **translated from the default locale's value**, extra keys deleted, type-mismatched values re-translated (or `""` when the source is empty/non-string). Translation failures fall back to `""` with a warning.
@@ -134,7 +135,7 @@ Rules that must hold after your edits:
 - Keep `autoSort` (default `true`): sort keys alphabetically at every level.
 - Write 2-space indentation and a trailing newline; keep values as JSON strings, never raw inserts, and re-read the file to confirm it parses.
 - A key path must not be both an object and a value (the scripts call this a structural conflict and refuse it) — stop and ask instead of choosing one.
-- Never edit `i18n-cli.config.json` as part of a locale change; if a locale is added or removed, tell the user to update `supportedLocales` themselves.
+- When you add or remove a `<locale>.json` file, mirror it in `supportedLocales` — append or drop exactly that code, keep every other field and its order, and use 2-space JSON with a trailing newline. Never change the config while editing keys.
 - Preserve placeholders and markup exactly (`{name}`, `{{var}}`, `%s`, `%1$d`, `<b>`, `&nbsp;`) and keep translations in the target language — no copied source strings, no `TODO` text.
 - Report what you changed as a short summary per locale (keys added/removed/updated), the way `validate` would, rather than dumping values.
 
@@ -167,10 +168,11 @@ Update and re-sync a key:
 node "$I18N" update:key welcome.message -v "Welcome back" --sync --provider google
 ```
 
-Add a locale, then fill its content (edit `supportedLocales` between the two steps):
+Add a locale, then fill it (`add:lang` writes the file and updates `supportedLocales` together):
 
 ```bash
-node "$I18N" add:lang es --from en
+node "$I18N" add:lang es --from en --yes
+node "$I18N" validate --yes --no-translate   # or with a provider to translate
 ```
 
 New project setup:

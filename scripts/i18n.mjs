@@ -148,6 +148,35 @@ function serializeConfig(config) {
   };
 }
 
+// Locale commands are the only ones allowed to rewrite the config, and then only this array,
+// so unrelated fields keep their values and order.
+function readRawConfig(flags) {
+  const file = configPath(flags);
+
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    fail(`Failed to parse ${file}. Ensure it contains valid JSON.`);
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    fail(`Invalid configuration in ${file}: expected a JSON object.`);
+  }
+  if (!Array.isArray(raw.supportedLocales)) {
+    fail(`Invalid configuration in ${file}: supportedLocales must be an array.`);
+  }
+
+  return { file, raw };
+}
+
+function writeSupportedLocales(target, locales) {
+  fs.writeFileSync(
+    target.file,
+    `${JSON.stringify({ ...target.raw, supportedLocales: locales }, null, 2)}\n`,
+    "utf8"
+  );
+}
+
 // ---------- init / detect / config ----------
 
 function init(_positionals, flags) {
@@ -203,6 +232,17 @@ function init(_positionals, flags) {
       `  usagePatterns: ${config.usagePatterns.length} pattern(s)`
   );
 
+  const localesDir = path.resolve(process.cwd(), config.localesPath);
+  const defaultFile = path.join(localesDir, `${config.defaultLocale}.json`);
+  const fileFor = (locale) => path.join(localesDir, `${locale}.json`);
+  const missing = config.supportedLocales.filter((locale) => !fs.existsSync(fileFor(locale)));
+  const present = config.supportedLocales.filter((locale) => fs.existsSync(fileFor(locale)));
+
+  console.log(
+    `  locale files: ${missing.length} to create${missing.length ? ` (${missing.join(", ")})` : ""}, ` +
+      `${present.length} already present and left untouched`
+  );
+
   if (flags["dry-run"]) {
     console.log("\n[dry-run] No files were modified.");
     return;
@@ -220,18 +260,16 @@ function init(_positionals, flags) {
     "utf8"
   );
 
-  const localesDir = path.resolve(process.cwd(), config.localesPath);
   fs.mkdirSync(localesDir, { recursive: true });
 
-  const defaultFile = path.join(localesDir, `${config.defaultLocale}.json`);
-  if (!fs.existsSync(defaultFile)) {
-    fs.writeFileSync(defaultFile, "{}\n", "utf8");
-    console.log(`Created ${defaultFile}`);
+  for (const locale of missing) {
+    fs.writeFileSync(fileFor(locale), "{}\n", "utf8");
+    console.log(`Created ${fileFor(locale)}`);
   }
 
   console.log(`\n✔ Wrote ${file}`);
   console.log(
-    `Next: fill ${defaultFile} with keys, then run "validate --yes" to populate other locales.`
+    `Next: fill ${defaultFile} with keys, then run "validate --yes" to translate the other locale files.`
   );
 }
 
@@ -347,6 +385,28 @@ function showConfig(_positionals, flags) {
     console.log(`  ${ok ? "✔" : "✘"} ${locale}.json (${fileManager.pathFor(locale)})`);
   }
 
+  const listed = new Set(config.supportedLocales);
+  const orphans = fs.existsSync(fileManager.localesPath)
+    ? fs
+        .readdirSync(fileManager.localesPath, { withFileTypes: true })
+        .filter(
+          (entry) =>
+            entry.isFile() && entry.name.endsWith(".json") && !listed.has(entry.name.slice(0, -5))
+        )
+        .map((entry) => entry.name)
+    : [];
+
+  if (orphans.length > 0) {
+    console.log(
+      `\nIgnored files in ${fileManager.localesPath} (not in supportedLocales): ${orphans.join(", ")}`
+    );
+  }
+  if (config.supportedLocales.some((locale) => !fileManager.exists(locale))) {
+    console.log(
+      'Listed locales without a file break "add:key" and "validate": recreate them with "add:lang".'
+    );
+  }
+
   console.log(`\nDefault translation provider: ${providerLabel(flags)}`);
 }
 
@@ -359,31 +419,49 @@ function addLang(positionals, flags) {
 
   const config = loadConfig(flags);
   const fileManager = new FileManager(config);
+  const listed = config.supportedLocales.includes(locale);
 
-  if (config.supportedLocales.includes(locale)) {
-    fail(`Language "${locale}" already exists in supportedLocales.`);
-  }
-  if (fileManager.exists(locale)) {
-    fail(`File already exists: ${fileManager.pathFor(locale)}`);
+  if (listed && fileManager.exists(locale)) {
+    fail(`Language "${locale}" is already supported (${fileManager.pathFor(locale)}).`);
   }
 
   let baseContent = {};
   if (flags.from) {
-    if (!config.supportedLocales.includes(flags.from)) {
-      fail(`Base locale "${flags.from}" does not exist.`);
+    if (!fileManager.exists(flags.from)) {
+      fail(`Base locale "${flags.from}" does not exist (${fileManager.pathFor(flags.from)}).`);
     }
     baseContent = fileManager.read(flags.from);
   }
 
+  const nextLocales = listed ? config.supportedLocales : [...config.supportedLocales, locale];
+
   console.log(`Create ${fileManager.pathFor(locale)}`);
   if (flags.from) console.log(`  cloned from ${flags.from}.json`);
+  if (listed) {
+    console.log(`  already listed in supportedLocales, so the config stays as is`);
+  } else {
+    console.log(`Update ${configPath(flags)}\n  supportedLocales: ${nextLocales.join(", ")}`);
+  }
 
   if (!canApply(flags)) return;
 
   fileManager.create(locale, baseContent);
+
+  if (!listed) {
+    try {
+      writeSupportedLocales(readRawConfig(flags), nextLocales);
+    } catch (error) {
+      fs.rmSync(fileManager.pathFor(locale), { force: true });
+      fail(
+        `Failed to add "${locale}" to supportedLocales: ${error.message}\n` +
+          `Removed ${fileManager.pathFor(locale)} again so the config and the files still match.`
+      );
+    }
+  }
+
   console.log(`\n✔ Locale "${locale}" created.`);
   console.log(
-    `Add "${locale}" to supportedLocales in the config, then run "validate --yes" to fill it.`
+    `Next: run "validate --yes" to fill ${locale}.json from "${config.defaultLocale}".`
   );
 }
 
@@ -393,24 +471,36 @@ function removeLang(positionals, flags) {
 
   const config = loadConfig(flags);
   const fileManager = new FileManager(config);
+  const listed = config.supportedLocales.includes(locale);
+  const hasFile = fileManager.exists(locale);
 
-  if (!config.supportedLocales.includes(locale)) {
-    fail(`Locale "${locale}" is not in supportedLocales.`);
-  }
   if (locale === config.defaultLocale) {
     fail(`Cannot remove default locale "${locale}". Change defaultLocale first.`);
   }
-  if (!fileManager.exists(locale)) {
-    fail(`Locale file "${locale}.json" does not exist.`);
+  if (!listed && !hasFile) {
+    fail(
+      `Locale "${locale}" is not supported: no ${locale}.json file and no entry in supportedLocales.`
+    );
   }
 
-  console.log(`Delete ${fileManager.pathFor(locale)}`);
+  const nextLocales = config.supportedLocales.filter((entry) => entry !== locale);
+
+  if (hasFile) {
+    console.log(`Delete ${fileManager.pathFor(locale)}`);
+  } else {
+    console.log(`${locale}.json is already missing`);
+  }
+  if (listed) {
+    console.log(`Update ${configPath(flags)}\n  supportedLocales: ${nextLocales.join(", ")}`);
+  }
 
   if (!canApply(flags)) return;
 
-  fileManager.remove(locale);
+  // Drop the entry first: an orphan file is ignored by every command, a missing one is not.
+  if (listed) writeSupportedLocales(readRawConfig(flags), nextLocales);
+  if (hasFile) fileManager.remove(locale);
+
   console.log(`\n✔ Locale "${locale}" removed.`);
-  console.log(`Remove "${locale}" from supportedLocales in the config.`);
 }
 
 // ---------- key commands ----------
@@ -850,11 +940,11 @@ Requires Node >= ${MIN_NODE_MAJOR} with global fetch. Without a compatible Node,
 "Without Node" fallback in SKILL.md and edit the locale JSON files directly.
 
 Commands:
-  init                       Create ${CONFIG_FILE_NAME}
+  init                       Create ${CONFIG_FILE_NAME} and an empty file per locale
   detect                     Suggest config from existing locale directories
   config                     Show resolved config and locale file status
-  add:lang <lang>            Create <lang>.json (--from <locale> to clone)
-  remove:lang <lang>         Delete <lang>.json
+  add:lang <lang>            Create <lang>.json and list it (--from <locale> to clone)
+  remove:lang <lang>         Delete <lang>.json and unlist it
   add:key <key>              Add key to all locales, translating the value
   update:key <key>           Update a key (--locale, --sync, --provider)
   remove:key <key>           Remove key from all locales

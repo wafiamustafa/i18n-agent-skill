@@ -40,10 +40,10 @@ node "$I18N" init [--locales-path ./locales] [--default-locale en] \
 ```
 
 - Non-interactive; uses flags and defaults: `./locales`, `en`, `nested`, default usage patterns, `autoSort: true`.
-- Writes `i18n-cli.config.json`, creates the locales directory, and creates `<defaultLocale>.json` containing `{}` when missing.
+- Writes `i18n-cli.config.json`, creates the locales directory, and creates one `<locale>.json` containing `{}` for every locale it lists (default first). Existing locale files are never overwritten; the plan says how many are created and how many are left alone.
 - Refuses to overwrite an existing config without `--force`.
 - `defaultLocale` is prepended to `--locales` if missing.
-- Respects `--dry-run` (prints result, writes nothing).
+- Respects `--dry-run` (prints the config and the file plan, writes nothing). Unlike the other mutating commands, plain `init` applies without `--yes`; `--ci` still requires it.
 
 ### detect
 
@@ -66,6 +66,7 @@ node "$I18N" config
 ```
 
 - Prints the resolved config, a ✔/✘ status line per supported locale, and the default provider label (`openai (custom endpoint <url>)` when a base URL is set). Read-only.
+- Drift lines, printed only when they apply: `Ignored files in <localesPath> (not in supportedLocales): <files>` for orphan JSON files, and a hint to recreate listed locales that have no file. Exit code stays 0.
 
 ### add:lang
 
@@ -74,9 +75,10 @@ node "$I18N" add:lang <lang> [--from <locale>]
 ```
 
 - Validates the code against ISO 639-1 (`en`, `pt-BR` accepted).
-- Creates `<localesPath>/<lang>.json`; with `--from`, clones that locale's content, otherwise `{}`.
-- Fails if the locale is already in `supportedLocales` or the file exists.
-- Does not edit the config. Tell the user to add the locale to `supportedLocales`, then run `validate --yes` to fill it.
+- Creates `<localesPath>/<lang>.json` and, when the code is not listed yet, appends it to `supportedLocales` in the config. Both happen in one `--yes` run.
+- If the code is already listed but the file is missing (e.g. `init --locales` output was hand-edited, or a file was deleted), only the file is written and the config is left byte-identical.
+- With `--from <locale>`, clones that locale's content (the base file must exist); otherwise `{}`.
+- Fails when `<lang>.json` already exists. If the config write fails after the file is created, the new file is removed again so config and files never disagree.
 
 ### remove:lang
 
@@ -84,9 +86,10 @@ node "$I18N" add:lang <lang> [--from <locale>]
 node "$I18N" remove:lang <lang>
 ```
 
-- Deletes `<localesPath>/<lang>.json`.
-- Blocks deleting `defaultLocale` and locales not in `supportedLocales`.
-- Does not edit the config; remind the user to remove the locale from `supportedLocales`.
+- Deletes `<localesPath>/<lang>.json` and removes the code from `supportedLocales`.
+- Blocks deleting `defaultLocale`, and fails when the locale is neither listed nor present as a file.
+- Also usable for cleanup: an orphan file not in `supportedLocales` is deleted (config untouched), and a listed locale whose file is already gone is just unlisted.
+- The config is rewritten before the file is deleted, so a failed write leaves the locale intact.
 
 ### add:key
 
@@ -251,7 +254,7 @@ When `node` is unavailable or older than 18, apply the command semantics directl
 - Respect `autoSort` (default `true`): sort keys alphabetically at every level.
 - Write 2-space indentation plus a trailing newline, values as JSON strings, and re-read each file to confirm it parses.
 - Refuse structural conflicts (a path that is both an object and a value): stop and ask rather than picking one.
-- Never edit `i18n-cli.config.json` as part of a locale change; tell the user to update `supportedLocales` after adding or removing a locale file.
+- When adding or removing a locale file, mirror it in `supportedLocales` (append/drop only that code, keep every other field and its order). Never change the config while editing keys.
 - Preserve placeholders and markup exactly (`{name}`, `{{var}}`, `%s`, `%1$d`, `<b>`, `&nbsp;`); translate into the target language rather than copying the source or leaving `TODO`.
 - Summarize changes per locale (added/removed/updated key counts) instead of dumping values.
 - Skip destructive or heuristic commands in this mode: propose `clean:unused` candidates rather than deleting them, and review template files one by one instead of reproducing the `check:translations` preprocessing.
@@ -261,7 +264,7 @@ When `node` is unavailable or older than 18, apply the command semantics directl
 - Invalid JSON: fix syntax first, then rerun.
 - Structural conflict: a key path is both a value and an object; rewrite that subtree by hand.
 - Unknown or stale `usagePatterns` during `clean:unused`: fix the patterns in the config before deleting anything.
-- Locale present in `supportedLocales` without a file: write `<localesPath>/<locale>.json` containing `{}`, then `validate --yes`. (`add:lang` refuses exactly this case — it only creates a locale that is not yet listed.)
-- Locale file on disk but absent from `supportedLocales`: the scripts ignore it entirely, so commands report success while that file keeps stale values. Add the code to `supportedLocales` and rerun `validate --yes`.
+- Locale present in `supportedLocales` without a file: `add:lang <locale> --yes` writes the missing `{}` file and leaves the config untouched, then `validate --yes` fills it.
+- Locale file on disk but absent from `supportedLocales`: the scripts ignore it entirely, so commands report success while that file keeps stale values. `add:lang <locale> --yes` lists it; `remove:lang <locale> --yes` deletes it.
 
 After any manual edit, rerun `validate --dry-run` to confirm consistency.

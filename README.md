@@ -43,15 +43,15 @@ Run from the project root that holds `i18n-cli.config.json`:
 I18N="$HOME/.qoder/skills/i18n-agent-skill/scripts/i18n.mjs"
 
 node "$I18N" detect                                    # find existing locale dirs
-node "$I18N" init --locales-path ./locales             # writes config + en.json
-node "$I18N" add:lang es --from en --yes               # then add "es" to supportedLocales
+node "$I18N" init --locales-path ./locales --locales en,es,fr   # config + one empty file each
+node "$I18N" add:lang de --from en --yes               # file + supportedLocales in one step
 node "$I18N" add:key welcome.title -v "Welcome"
 node "$I18N" validate --dry-run && node "$I18N" validate --yes
 node "$I18N" check:translations --files "src/**/*.{html,vue,tsx}"
 node "$I18N" clean:unused --dry-run
 ```
 
-Always dry-run first: mutating commands print a plan and exit 2 without `--yes`. The scripts only touch locales listed in `supportedLocales`, and they never edit the config — keep that list in step with the files in `locales/`.
+Always dry-run first: mutating commands print a plan and exit 2 without `--yes`. Commands only touch locales listed in `supportedLocales`; `init`, `add:lang`, and `remove:lang` keep that list and the files in step (they rewrite only the `supportedLocales` array), and `config` reports any drift.
 
 ## Commands
 
