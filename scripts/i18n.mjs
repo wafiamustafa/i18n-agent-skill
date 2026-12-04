@@ -28,10 +28,10 @@ import {
 } from "./lib/translate.mjs";
 import {
   collectUsedKeys,
-  findUntranslatedLines,
-  hasUntranslatedText,
+  scanTranslationSource,
   supportsTranslationCheck
 } from "./lib/scan.mjs";
+import { translationIssues } from "./lib/quality.mjs";
 
 const SCRIPT = process.argv[1] ?? "i18n.mjs";
 const UPSTREAM_BASELINE = "i18n-ai-cli 1.0.14 (source 337f3882b09d2069f2e41606f43775fce990aa2d)";
@@ -61,7 +61,8 @@ const COMMANDS = {
   "remove:key": removeKey,
   validate,
   "clean:unused": cleanUnused,
-  "check:translations": checkTranslations
+  "check:translations": checkTranslations,
+  "check:quality": checkQuality
 };
 
 const MIN_NODE_MAJOR = 18;
@@ -179,11 +180,62 @@ function rebuild(config, flat, { prune = false } = {}) {
   return prune ? removeEmptyObjects(nested) : nested;
 }
 
-async function translate(translator, value, targetLocale, sourceLocale) {
-  const text = typeof value === "string" ? value : String(value ?? "");
-  if (text === "") return "";
-  const result = await translator.translate({ text, targetLocale, sourceLocale });
-  return result.text;
+function reviewTranslations(command, flags, results) {
+  for (const result of results) {
+    if (result.error) {
+      console.error(`Failed to translate "${result.key}" to ${result.locale}: ${result.error.message}`);
+    }
+    for (const issue of result.warnings ?? []) {
+      console.error(`Review "${result.key}" in ${result.locale}: ${issue.message}`);
+    }
+  }
+  const failures = results.filter((result) => result.error);
+  if (failures.length === 0) return;
+  translationReport(command, flags, results, "aborted");
+  fail(`${failures.length} translation(s) failed. No locale files were modified; fix the provider or message and retry.`);
+}
+
+function translationReport(command, flags, results, status) {
+  if (flags.report === undefined) return;
+  writeReport(flags.report, {
+    command,
+    status,
+    failures: results.filter((result) => result.error).map(({ locale, key, error }) => ({
+      locale, key, message: error.message
+    })),
+    warnings: results.flatMap(({ locale, key, warnings = [] }) =>
+      warnings.map((issue) => ({ locale, key, ...issue }))
+    )
+  });
+}
+
+function checkReportPath(flags, config) {
+  if (flags.report === undefined) return;
+  const destination = path.resolve(flags.report);
+  let parent = path.dirname(destination);
+  while (!fs.existsSync(parent)) parent = path.dirname(parent);
+  if (!fs.statSync(parent).isDirectory()) fail("Report parent path must be a directory.");
+  fs.accessSync(parent, fs.constants.W_OK);
+  const canonical = path.resolve(fs.realpathSync(parent), path.relative(parent, destination));
+  const reserved = [configPath(flags), ...config.supportedLocales.map((locale) =>
+    path.resolve(config.localesPath, `${locale}.json`)
+  )];
+  if (reserved.includes(destination) || reserved.includes(canonical) || fs.lstatSync(destination, { throwIfNoEntry: false })) {
+    fail("Report destination must be a new file, not an existing file or locale/config path.");
+  }
+}
+
+function commandTranslator(command, flags) {
+  try {
+    return createTranslator(flags);
+  } catch (error) {
+    translationReport(command, flags, [{ locale: null, key: null, error }], "aborted");
+    throw error;
+  }
+}
+
+function valueType(value) {
+  return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
 }
 
 function serializeConfig(config) {
@@ -565,6 +617,7 @@ async function addKey(positionals, flags) {
   const config = loadConfig(flags);
   const fileManager = new FileManager(config);
 
+  checkReportPath(flags, config);
   console.log(`Add key "${key}"`);
   console.log(`  value: ${JSON.stringify(value)}`);
 
@@ -582,31 +635,18 @@ async function addKey(positionals, flags) {
 
   if (!canApply(flags)) return;
 
-  const translator = createTranslator(flags);
+  const translator = commandTranslator("add:key", flags);
   const targets = config.supportedLocales.filter(
     (locale) => locale !== config.defaultLocale
   );
   const translations = { [config.defaultLocale]: value };
-
-  if (!translator) {
-    for (const locale of targets) translations[locale] = "";
-  } else {
-    const results = await mapWithConcurrency(
-      targets,
-      TRANSLATE_CONCURRENCY,
-      async (locale) => {
-        try {
-          return await translate(translator, value, locale, config.defaultLocale);
-        } catch (error) {
-          console.log(`  ⚠ Failed to translate to "${locale}": ${error.message}`);
-          return "";
-        }
-      }
-    );
-    targets.forEach((locale, index) => {
-      translations[locale] = results[index];
-    });
-  }
+  const results = translator ? await mapWithConcurrency(targets, TRANSLATE_CONCURRENCY, async (locale) => {
+    const [result] = await translateMany(translator, [value], locale, config.defaultLocale);
+    return { locale, key, ...result };
+  }) : [];
+  reviewTranslations("add:key", flags, results);
+  for (const locale of targets) translations[locale] = "";
+  for (const result of results) translations[result.locale] = result.text;
 
   for (const locale of config.supportedLocales) {
     const flat = flattenObject(fileManager.read(locale));
@@ -614,6 +654,7 @@ async function addKey(positionals, flags) {
     fileManager.write(locale, rebuild(config, flat));
   }
 
+  translationReport("add:key", flags, results, "applied");
   console.log(`\n✔ Added "${key}" to ${config.supportedLocales.length} locale(s).`);
 }
 
@@ -627,6 +668,7 @@ async function updateKey(positionals, flags) {
 
   const config = loadConfig(flags);
   const fileManager = new FileManager(config);
+  checkReportPath(flags, config);
   const targetLocale = flags.locale ?? config.defaultLocale;
   let sync = flags.sync === true;
 
@@ -662,8 +704,9 @@ async function updateKey(positionals, flags) {
 
   if (!canApply(flags)) return;
 
-  const translator = sync ? createTranslator(flags) : null;
+  const translator = sync ? commandTranslator("update:key", flags) : null;
   const translations = { [targetLocale]: value };
+  let results = [];
 
   if (sync) {
     const targets = config.supportedLocales.filter(
@@ -675,21 +718,12 @@ async function updateKey(positionals, flags) {
         translations[locale] = flattenObject(fileManager.read(locale))[key];
       }
     } else {
-      const results = await mapWithConcurrency(
-        targets,
-        TRANSLATE_CONCURRENCY,
-        async (locale) => {
-          try {
-            return await translate(translator, value, locale, targetLocale);
-          } catch (error) {
-            console.log(`  ⚠ Failed to translate to "${locale}": ${error.message}`);
-            return flattenObject(fileManager.read(locale))[key];
-          }
-        }
-      );
-      targets.forEach((locale, index) => {
-        translations[locale] = results[index];
+      results = await mapWithConcurrency(targets, TRANSLATE_CONCURRENCY, async (locale) => {
+        const [result] = await translateMany(translator, [value], locale, targetLocale);
+        return { locale, key, ...result };
       });
+      reviewTranslations("update:key", flags, results);
+      for (const result of results) translations[result.locale] = result.text;
     }
   }
 
@@ -699,6 +733,7 @@ async function updateKey(positionals, flags) {
     fileManager.write(locale, rebuild(config, flat));
   }
 
+  translationReport("update:key", flags, results, "applied");
   console.log(`\n✔ Updated "${key}" in ${localesToUpdate.length} locale(s).`);
 }
 
@@ -736,6 +771,7 @@ function removeKey(positionals, flags) {
 async function validate(_positionals, flags) {
   const config = loadConfig(flags);
   const fileManager = new FileManager(config);
+  checkReportPath(flags, config);
   const defaultLocale = config.defaultLocale;
   const referenceFlat = flattenObject(fileManager.read(defaultLocale));
   const referenceKeys = new Set(Object.keys(referenceFlat));
@@ -758,8 +794,8 @@ async function validate(_positionals, flags) {
 
     for (const key of referenceKeys) {
       if (!localeKeys.has(key)) continue;
-      const expected = typeof referenceFlat[key];
-      const actual = typeof localeFlat[key];
+      const expected = valueType(referenceFlat[key]);
+      const actual = valueType(localeFlat[key]);
       if (expected !== actual) typeMismatches.push({ key, expected, actual });
     }
 
@@ -814,7 +850,8 @@ async function validate(_positionals, flags) {
   console.log("");
 
   if (total === 0) {
-    console.log("✔ All translation files are valid.\n");
+    translationReport("validate", flags, [], "unchanged");
+    console.log("All translation files are structurally valid; use check:quality to audit their values.\n");
     return;
   }
 
@@ -854,7 +891,9 @@ async function validate(_positionals, flags) {
     );
   }
 
-  const translator = createTranslator(flags);
+  const translator = commandTranslator("validate", flags);
+  const outcomes = [];
+  const pending = [];
 
   for (const report of fixable) {
     const localeFlat = flattenObject(fileManager.read(report.locale));
@@ -887,20 +926,69 @@ async function validate(_positionals, flags) {
       );
       keysToTranslate.forEach((key, index) => {
         const result = results[index];
-        if (result.error) {
-          console.log(`    Failed to translate "${key}" to ${report.locale}: ${result.error.message}`);
-        }
-        localeFlat[key] = result.error ? "" : result.text;
+        outcomes.push({ locale: report.locale, key, ...result });
+        if (!result.error) localeFlat[key] = result.text;
       });
     }
 
     for (const key of report.extraKeys) delete localeFlat[key];
 
-    fileManager.write(report.locale, rebuild(config, localeFlat));
-    console.log(`  ✔ Fixed ${report.locale}.json`);
+    pending.push({ locale: report.locale, data: rebuild(config, localeFlat) });
   }
 
+  reviewTranslations("validate", flags, outcomes);
+  for (const { locale, data } of pending) {
+    fileManager.write(locale, data);
+    console.log(`  ✔ Fixed ${locale}.json`);
+  }
+  translationReport("validate", flags, outcomes, "applied");
   console.log(`\n✔ Auto-corrected ${fixable.length} locale file(s).\n`);
+}
+
+async function checkQuality(_positionals, flags) {
+  const config = loadConfig(flags);
+  checkReportPath(flags, config);
+  const files = new FileManager(config);
+  const reference = flattenObject(files.read(config.defaultLocale));
+  const issues = [];
+  const invalidSource = new Set();
+  for (const [key, source] of Object.entries(reference)) {
+    if (typeof source !== "string") continue;
+    const found = translationIssues(source, source, {
+      sourceLocale: config.defaultLocale, targetLocale: config.defaultLocale
+    }).filter((issue) => issue.severity === "error");
+    if (found.length) invalidSource.add(key);
+    issues.push(...found.map((issue) => ({ locale: config.defaultLocale, key, ...issue })));
+  }
+  let checked = 0;
+  for (const locale of config.supportedLocales) {
+    if (locale === config.defaultLocale) continue;
+    const target = flattenObject(files.read(locale));
+    for (const [key, source] of Object.entries(reference)) {
+      if (typeof source !== "string" || invalidSource.has(key)) continue;
+      checked += 1;
+      const found = translationIssues(source, target[key], {
+        sourceLocale: config.defaultLocale, targetLocale: locale
+      });
+      issues.push(...found.map((issue) => ({ locale, key, ...issue })));
+    }
+  }
+  const payload = {
+    checked,
+    errors: issues.filter((issue) => issue.severity === "error").length,
+    warnings: issues.filter((issue) => issue.severity === "warning").length,
+    issues
+  };
+  if (flags.report !== undefined) writeReport(flags.report, payload);
+  else if (flags.json) console.log(JSON.stringify(payload, null, 2));
+  else {
+    console.log(`Checked ${checked} translation(s): ${payload.errors} error(s), ${payload.warnings} review warning(s).`);
+    for (const issue of issues) {
+      console.log(`  ${issue.locale}:${issue.key} [${issue.severity}/${issue.code}] ${issue.message}`);
+    }
+    console.log("Structural and lexical checks do not certify linguistic quality; review wording with a fluent speaker.");
+  }
+  if (flags.ci && issues.length) process.exitCode = 1;
 }
 
 // ---------- maintenance ----------
@@ -998,13 +1086,13 @@ async function cleanUnused(_positionals, flags) {
 
 function writeReport(file, data) {
   fs.mkdirSync(path.dirname(path.resolve(process.cwd(), file)), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
   console.log(`\n✔ Full report written to ${file}`);
 }
 
 async function checkTranslations(_positionals, flags) {
   const pattern = flags.files ?? DEFAULT_TRANSLATION_FILES;
-  const files = (await globFiles(pattern)).filter(supportsTranslationCheck);
+  const files = await globFiles(pattern);
   const perFile =
     flags.limit === undefined
       ? DEFAULT_FINDINGS_PER_FILE
@@ -1019,18 +1107,19 @@ async function checkTranslations(_positionals, flags) {
 
   const reported = [];
   const skipped = [];
+  const limitations = [];
 
   for (const sourceFile of files) {
+    if (!supportsTranslationCheck(sourceFile)) {
+      skipped.push({ file: sourceFile, reason: "Unsupported source dialect; this matched file was not checked." });
+      continue;
+    }
     try {
       const content = fs.readFileSync(sourceFile, "utf8");
-      if (hasUntranslatedText(sourceFile, content, patterns)) {
-        reported.push({
-          file: sourceFile,
-          findings: findUntranslatedLines(sourceFile, content, patterns, perFile)
-        });
-      }
+      const result = scanTranslationSource(sourceFile, content, patterns);
+      if (result.findings.length) reported.push({ file: sourceFile, findings: result.findings });
+      limitations.push(...result.limitations.map((entry) => ({ file: sourceFile, ...entry })));
     } catch (error) {
-      // One unreadable or unparsable file must not discard the rest of the scan.
       skipped.push({ file: sourceFile, reason: error.message });
     }
   }
@@ -1038,26 +1127,25 @@ async function checkTranslations(_positionals, flags) {
   const summary = {
     scanned: files.length,
     reported: reported.length,
-    skipped: skipped.length
+    complete: files.length > 0 && skipped.length === 0 && limitations.length === 0,
+    limitations
   };
+  const failedCheck = reported.length > 0 || !summary.complete;
+  if (flags.ci && failedCheck) process.exitCode = 1;
 
   if (flags.report !== undefined) {
     // "No untranslated text" would be a false all-clear when the glob matched nothing.
     if (files.length === 0) {
       console.log(`No supported source files found matching "${pattern}".`);
-    } else if (reported.length === 0 && skipped.length === 0) {
-      console.log(`✔ No untranslated text found in ${files.length} file(s).`);
+    } else if (reported.length === 0 && summary.complete) {
+      console.log(`No hardcoded text detected in ${files.length} file(s); runtime-generated text is not covered.`);
     }
     writeReport(flags.report, { ...summary, files: reported, skipped });
-    if (flags.ci && reported.length > 0) {
-      fail(`CI mode: ${reported.length} file(s) contain untranslated text.`);
-    }
     return;
   }
 
   if (asJson) {
     console.log(JSON.stringify({ ...summary, files: reported, skipped }, null, 2));
-    if (flags.ci && reported.length > 0) process.exitCode = 1;
     return;
   }
 
@@ -1066,8 +1154,17 @@ async function checkTranslations(_positionals, flags) {
     return;
   }
 
+  if (limitations.length) {
+    console.log(`Incomplete analysis in ${limitations.length} source region(s):`);
+    for (const entry of limitations.slice(0, MAX_LISTED_FILES)) {
+      console.log(`  - ${entry.file}:${entry.line}: ${entry.reason}`);
+    }
+    if (limitations.length > MAX_LISTED_FILES) console.log("  Use --json for all limitations.");
+  }
   if (reported.length === 0) {
-    console.log(`✔ No untranslated text found in ${files.length} file(s).`);
+    console.log(summary.complete
+      ? `No untranslated text found in ${files.length} file(s); runtime-generated text is not covered.`
+      : "Scan incomplete; unexamined regions require manual review.");
     printSkipped(skipped);
     return;
   }
@@ -1078,8 +1175,8 @@ async function checkTranslations(_positionals, flags) {
 
   for (const entry of reported.slice(0, MAX_LISTED_FILES)) {
     console.log(`  - ${entry.file}`);
-    for (const finding of entry.findings) {
-      console.log(`      ${finding.line}: ${finding.text}`);
+    for (const finding of entry.findings.slice(0, perFile)) {
+      console.log(`      ${finding.line}: ${finding.text} [${finding.kind}, ${finding.confidence}]`);
     }
   }
 
@@ -1091,9 +1188,9 @@ async function checkTranslations(_positionals, flags) {
   }
 
   console.log(
-    `\nLine numbers are best-effort pointers into each reported file; open the ` +
-      `file to confirm before editing. Showing up to ${perFile} pointer(s) per file ` +
-      `and ${MAX_LISTED_FILES} file(s).`
+    `\nFindings use full-file context and original source positions; review before editing. ` +
+      `Showing up to ${perFile} finding(s) per file and ${MAX_LISTED_FILES} file(s). ` +
+      "JSON reports contain every finding. Runtime-generated text is not covered."
   );
 
   printSkipped(skipped);
@@ -1138,7 +1235,8 @@ Commands:
   remove:key <key>           Remove key from all locales
   validate                   Report/fix missing, extra, type-mismatched keys
   clean:unused               Remove keys unused by usagePatterns scan
-  check:translations         List files with hardcoded UI text
+  check:translations         List hardcoded UI text and incomplete source analysis
+  check:quality              Audit existing strings, placeholders and ICU without providers
   help                       Show this help
 
 Common flags:
@@ -1161,8 +1259,14 @@ Command options:
               --usage-patterns '<json-array>'   --no-auto-sort
   clean:unused        --files <glob> (default src/**/*.{ts,tsx,js,jsx,html})
                       --json | --report <file>  (complete unused-key list)
-  check:translations  --files <glob>  --ci  --limit <n> (pointers per file, default 5)
-                      --json | --report <file>  (complete findings)
+  check:translations  --files <glob>  --ci  --limit <n> (display limit per file, default 5)
+                      --json | --report <file>  (all findings and limitations)
+  check:quality       --ci  --json | --report <file>  (read-only quality audit)
+  add:key/update:key/validate  --report <new-file>  (translation failures and warnings)
+
+Translation/provider failures exit 1 before any locale write. Reports require a new
+path; --no-translate explicitly permits empty slots. CI scans also fail on incomplete
+analysis or zero matching files; quality CI fails on errors and review warnings.
 
 Values starting with "-" need --value=<text>; clustered short flags must end
 with the value flag (-yv "<text>", never -vy "<text>").

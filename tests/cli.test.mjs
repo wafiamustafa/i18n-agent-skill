@@ -80,8 +80,8 @@ test("one unparsable template does not discard the rest of the scan", async (t) 
 
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /src\/Good\.tsx/);
-  assert.match(result.output, /Skipped 1 file\(s\)/);
-  assert.match(result.output, /src\/Bad\.vue: Unsupported Vue template language/);
+  assert.match(result.output, /Incomplete analysis in 1 source region\(s\)/);
+  assert.match(result.output, /src\/Bad\.vue:1: Unsupported Vue template language/);
 });
 
 test(
@@ -117,7 +117,7 @@ test("reported files carry line and snippet pointers", async (t) => {
   const result = await run(cwd, ["check:translations", "--files", "src/**/*.tsx"]);
 
   assert.equal(result.code, 0, result.output);
-  assert.match(result.output, /- src\/Page\.tsx\n\s+3: <p>Hardcoded label<\/p>/);
+  assert.match(result.output, /- src\/Page\.tsx\n\s+3: Hardcoded label \[text, high\]/);
 });
 
 test("--report does not claim success when the glob matches nothing", async (t) => {
@@ -179,6 +179,63 @@ test("--limit must be a positive integer", async (t) => {
 
   assert.equal(result.code, 1);
   assert.match(result.output, /--limit must be a positive integer/);
+});
+
+test("scanner CI fails closed on skipped files and empty scans", async (t) => {
+  const cwd = project({ "src/Bad.vue": '<template lang="pug">p Hello</template>' });
+  t.after(() => cleanup(cwd));
+  for (const files of ["src/**/*.vue", "missing/**/*.html"]) {
+    const result = await run(cwd, ["check:translations", "--files", files, "--json", "--ci"]);
+    assert.equal(result.code, 1, result.output);
+    assert.equal(JSON.parse(result.stdout).complete, false);
+  }
+});
+
+test("explicitly matched unsupported files cannot produce a clean CI scan", async (t) => {
+  const cwd = project({ "src/Clean.html": "<div></div>", "src/Missed.pug": "p Hello" });
+  t.after(() => cleanup(cwd));
+  const result = await run(cwd, ["check:translations", "--files", "src/**/*.{html,pug}", "--ci", "--json"]);
+  assert.equal(result.code, 1, result.output);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.scanned, 2);
+  assert.equal(report.complete, false);
+  assert.equal(report.skipped[0].file, "src/Missed.pug");
+});
+
+test("JSON findings retain all matches despite the human display limit", async (t) => {
+  const cwd = project({ "src/Many.html": '<p>Hello</p>\n<p>Goodbye</p>\n<p>Welcome</p>' });
+  t.after(() => cleanup(cwd));
+  const result = await run(cwd, ["check:translations", "--files", "src/**/*.html", "--json", "--limit", "1"]);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.files[0].findings.length, 3);
+  assert.deepEqual(report.files[0].findings.map((finding) => finding.line), [1, 2, 3]);
+});
+
+test("quality audit detects existing empty, copied, placeholder and ICU defects without writes", async (t) => {
+  const cwd = project({
+    "locales/en.json": JSON.stringify({ empty: "Welcome", copied: "Good morning", token: "Hello {name}", icu: "{n, plural, one {One} other {# items}}" }),
+    "locales/es.json": JSON.stringify({ empty: "", copied: "Good morning", token: "Hola", icu: "{n, plural, one {Uno}}" })
+  });
+  t.after(() => cleanup(cwd));
+  const before = fs.readFileSync(`${cwd}/locales/es.json`, "utf8");
+  const result = await run(cwd, ["check:quality", "--ci", "--json"]);
+  assert.equal(result.code, 1, result.output);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.checked, 4);
+  assert.ok(report.errors >= 3);
+  assert.ok(report.warnings >= 1);
+  assert.deepEqual(new Set(report.issues.map((issue) => issue.key)), new Set(["empty", "copied", "token", "icu"]));
+  assert.equal(fs.readFileSync(`${cwd}/locales/es.json`, "utf8"), before);
+});
+
+test("quality audit accepts translated messages and reports without provider access", async (t) => {
+  const cwd = project();
+  t.after(() => cleanup(cwd));
+  const result = await run(cwd, ["check:quality", "--ci", "--report", "reports/quality.json"]);
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(readJson(cwd, "reports/quality.json"), { checked: 1, errors: 0, warnings: 0, issues: [] });
+  const repeat = await run(cwd, ["check:quality", "--report", "reports/quality.json"]);
+  assert.equal(repeat.code, 1, "reports never overwrite existing files");
 });
 
 // ---------- clean:unused ----------
@@ -311,6 +368,17 @@ test("validate copies non-string default values verbatim instead of translating 
     list: ["a"],
     greeting: ""
   });
+});
+
+test("validate distinguishes arrays and null without sending either to providers", async (t) => {
+  const cwd = project({
+    "locales/en.json": '{"list":["a"],"none":null}',
+    "locales/es.json": '{"list":null,"none":["a"]}'
+  });
+  t.after(() => cleanup(cwd));
+  const result = await run(cwd, ["validate", "--yes", "--no-translate"]);
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(readJson(cwd, "locales/es.json"), { list: ["a"], none: null });
 });
 
 test("add:key refuses an existing key and remove:key prunes empty parents", async (t) => {

@@ -51,7 +51,7 @@ Do not mutate `.resx`, gettext `.po`/`.mo`, PHP array catalogs, YAML, or XLIFF w
 - Setup and inspection: `init`, `detect`, `config`.
 - Locale lifecycle: `add:lang`, `remove:lang`.
 - Key lifecycle: `add:key`, `update:key`, `remove:key`.
-- Structural repair: `validate`.
+- Structural repair: `validate`; provider-free value/ICU audit: `check:quality`.
 - Usage cleanup: `clean:unused`; hardcoded UI audit: `check:translations`.
 - Read [exact command behavior](references/commands.md#commands) for options and edge cases.
 
@@ -61,11 +61,13 @@ Do not mutate `.resx`, gettext `.po`/`.mo`, PHP array catalogs, YAML, or XLIFF w
 - `add:lang --from en` only clones content. To fill a new language by translation, create it empty, then validate with a provider.
 - Missing or type-mismatched non-string defaults (numbers, booleans, `null`, arrays) are copied verbatim; empty source strings remain empty.
 - `--no-translate` avoids providers: new translation slots are `""`; `update:key --sync` preserves other locales' values instead.
-- Translation failures can still exit 0: `add:key`/`validate` store `""`; `update:key --sync` preserves prior values. Read warnings and inspect results before claiming success.
-- Repair failed empty strings explicitly (for example with `update:key -l`); another `validate` will not refill them. Review placeholders, markup, and ICU messages; see [batching safeguards](references/commands.md#batching-and-token-safety).
+- Provider/translation errors in `add:key`, `update:key --sync`, or `validate` exit 1 **before any locale write**, including writes for successful siblings. Retry after fixing the cause; no failed empty-string fallback is written. This is a pre-write translation gate, not a filesystem transaction against disk failures.
+- Use `--report <new-file>` on those mutations for `{ command, status, failures, warnings }`; results identify locales/keys, not catalog values. Reports are not emitted for every early configuration/confirmation error.
+- Run `check:quality --json` to find existing empty strings, copied-source review candidates, and damaged placeholders/ICU. It is read-only: repair reviewed values explicitly, for example with `update:key -l`; `validate` does not refill existing same-type strings. Read [quality checks](references/commands.md#checkquality) and [token safeguards](references/commands.md#batching-and-token-safety).
 - `clean:unused` can delete live keys with stale/narrow patterns. Confirm stack-specific `--files` and `usagePatterns`; review every candidate with `--json` before deleting.
-- `check:translations` is heuristic and provider-free. Open reported files before editing and manually review skipped files; use the [scanner dialect matrix](references/commands.md#scanner-dialects-and-details).
-- `--json` reports on stdout; `--report <file>` writes a report even though locales stay untouched. Choose a safe output path; reports can contain catalog keys or source snippets.
+- `check:translations` uses full-file context and source positions, not isolated line rescans. Review findings, skipped files, and analysis limitations; see the [dialect matrix](references/commands.md#scanner-dialects-and-details). It is not a full compiler or runtime/data-flow analysis.
+- Audit `--json` outputs contain complete findings; `--report <file>` requires a new file and never overwrites an existing file. Audit reports leave locales untouched, but mutation reports do not disable the mutation. Reports can contain catalog keys or source snippets.
+- Automated checks cannot certify fluency or meaning. Use the [opt-in live evaluation](references/commands.md#live-provider-evaluation) for synthetic provider/lexical smoke tests, and a fluent reviewer for linguistic sign-off; obtain destination/cost approval before live requests.
 
 ## Provider Selection
 
@@ -98,6 +100,7 @@ node "$I18N" add:lang de --dry-run
 node "$I18N" add:lang de --yes
 node "$I18N" validate --dry-run
 node "$I18N" validate --yes --provider openai
+node "$I18N" check:quality --ci --json
 ```
 
 Audit/repair existing catalogs with the same `validate` pair. For a local model, replace `--provider openai` with `--base-url http://localhost:11434/v1 --model llama3.1`.
@@ -140,16 +143,17 @@ Use file tools directly; never install a runtime or perform bulk edits without a
 
 ```bash
 node "$I18N" validate --ci --dry-run    # structural gate, no writes
-node "$I18N" check:translations --ci    # hardcoded-text gate
+node "$I18N" check:translations --ci    # findings and incomplete-analysis gate
+node "$I18N" check:quality --ci --json  # value/ICU and review-warning gate
 ```
 
 With issues, `validate --ci` without `--yes` exits 1 even with `--dry-run`; a clean validation exits 0. Use `--ci --yes` only for authorized repairs.
-`check:translations --ci` exits 1 for reported files; skipped files alone do not fail the gate. Other mutations requiring confirmation exit 2 in CI unless applying with `--yes` or dry-running.
+`check:translations --ci` exits 1 for findings, skipped files, reported analysis limitations, or zero matching supported files. `check:quality --ci` exits 1 for errors **or review warnings**; copied text can be legitimate (brands/shared words), so review warnings rather than automatically rewriting them. Other mutations requiring confirmation exit 2 in CI unless applying with `--yes` or dry-running.
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success, dry run, clean scan, or nothing to do; inspect translation warnings |
-| 1 | Error, unsupported runtime, invalid config/JSON, or failed CI check |
+| 1 | Error, failed translation (no locale writes), unsupported runtime, invalid config/JSON, or failed CI check |
 | 2 | Plan printed; changes require `--yes` |
 
 With an incompatible Node runtime, commands stop before file access; `help` bypasses that check when it can run. See [error strings](references/commands.md#error-strings) for diagnostics.

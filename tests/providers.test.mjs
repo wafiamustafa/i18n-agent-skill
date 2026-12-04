@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
 import { createTranslator, translateMany } from "../scripts/lib/translate.mjs";
 import { BASE_CONFIG, cleanup, readJson, run, tempProject } from "./helpers.mjs";
 
@@ -87,7 +88,7 @@ test("retries a 503 and caps in-flight requests at TRANSLATE_CONCURRENCY", async
   assert.doesNotMatch(result.output, /Failed to translate/);
 });
 
-test("an unreachable endpoint warns, stores an empty value and exits 0", async (t) => {
+test("an unreachable endpoint exits 1 and leaves locale files unchanged", async (t) => {
   const cwd = outOfSyncProject(1);
   t.after(() => cleanup(cwd));
 
@@ -95,10 +96,10 @@ test("an unreachable endpoint warns, stores an empty value and exits 0", async (
     "validate", "--yes", "--base-url", "http://127.0.0.1:1/v1", "--model", "test-model"
   ]);
 
-  assert.equal(result.code, 0, result.output);
+  assert.equal(result.code, 1, result.output);
   assert.match(result.output, /Failed to translate "k1" to es/);
   assert.match(result.output, /after 3 attempts/);
-  assert.equal(readJson(cwd, "locales/es.json").k1, "");
+  assert.deepEqual(readJson(cwd, "locales/es.json"), {});
 });
 
 test("a custom base URL without --model fails before writing anything", async (t) => {
@@ -201,11 +202,9 @@ test("OpenAI batches preserve key mapping and reject damaged placeholders per en
 
   const result = await run(cwd, ["validate", "--yes", "--base-url", baseUrl, "--model", "test"]);
 
-  assert.equal(result.code, 0, result.output);
+  assert.equal(result.code, 1, result.output);
   assert.equal(hits, 1);
-  assert.deepEqual(readJson(cwd, "locales/es.json"), {
-    safe: `ES:${source.safe}`, broken: "", ordinary: "ES:Good morning"
-  });
+  assert.deepEqual(readJson(cwd, "locales/es.json"), {});
   assert.match(result.output, /Failed to translate "broken".*protected placeholder/);
 });
 
@@ -219,15 +218,15 @@ test("invalid OpenAI batch shapes fail safely without writing provider data", as
       const cwd = outOfSyncProject(2);
       t.after(() => { server.close(); cleanup(cwd); });
       const result = await run(cwd, ["validate", "--yes", "--base-url", baseUrl, "--model", "test"]);
-      assert.equal(result.code, 0, result.output);
+      assert.equal(result.code, 1, result.output);
       assert.match(result.output, /Failed to translate "k1"/);
       assert.match(result.output, /Failed to translate "k2"/);
-      assert.deepEqual(readJson(cwd, "locales/es.json"), { k1: "", k2: "" });
+      assert.deepEqual(readJson(cwd, "locales/es.json"), {});
     });
   }
 });
 
-test("a malformed batch does not discard another batch or overwrite existing translations", async (t) => {
+test("a malformed batch prevents all locale writes including successful batches", async (t) => {
   const { server, baseUrl } = await listening(async (request, response) => {
     const body = JSON.parse(await readBody(request));
     const input = JSON.parse(body.messages[1].content);
@@ -246,13 +245,8 @@ test("a malformed batch does not discard another batch or overwrite existing tra
   });
   t.after(() => { server.close(); cleanup(cwd); });
   const result = await run(cwd, ["validate", "--yes", "--base-url", baseUrl, "--model", "test"]);
-  assert.equal(result.code, 0, result.output);
-  const es = readJson(cwd, "locales/es.json");
-  assert.equal(es.existing, "Hola");
-  assert.equal(es.k1, "");
-  assert.equal(es.k32, "");
-  assert.equal(es.k33, "ES:Value 33");
-  assert.equal(es.k34, "ES:Value 34");
+  assert.equal(result.code, 1, result.output);
+  assert.deepEqual(readJson(cwd, "locales/es.json"), { existing: "Hola" });
 });
 
 test("add:key and update:key sync keep the single-text request contract", async (t) => {
@@ -306,6 +300,115 @@ test("the empty-language workflow translates missing keys while cloned values re
   assert.equal(validated.code, 0, validated.output);
   assert.equal(hits, 1);
   assert.deepEqual(readJson(cwd, "locales/fr.json"), source);
+});
+
+test("a later locale failure aborts add, sync and validation before any catalog write", async (t) => {
+  const { server, baseUrl } = await listening(async (request, response) => {
+    const body = JSON.parse(await readBody(request));
+    if (body.messages[0].content.includes(" to fr.")) {
+      response.writeHead(400).end();
+      return;
+    }
+    response.end(JSON.stringify({ choices: [{ message: { content: `ES:${body.messages[1].content}` } }] }));
+  });
+  t.after(() => server.close());
+  for (const args of [["add:key", "new", "-v", "Save"], ["update:key", "greeting", "-v", "Goodbye", "--sync"], ["validate"]]) {
+    await t.test(args[0], async (t) => {
+      const cwd = tempProject({
+        "i18n-cli.config.json": JSON.stringify({ ...BASE_CONFIG, supportedLocales: ["en", "es", "fr"] }),
+        "locales/en.json": '{"greeting":"Hello","missing":"Save"}\n',
+        "locales/es.json": '{ "greeting": "Hola", "extra": "Legacy" }\n',
+        "locales/fr.json": '{ "greeting": "Bonjour" }\n'
+      });
+      t.after(() => cleanup(cwd));
+      const files = ["i18n-cli.config.json", "locales/en.json", "locales/es.json", "locales/fr.json"];
+      const before = files.map((file) => fs.readFileSync(`${cwd}/${file}`, "utf8"));
+      const result = await run(cwd, [...args, "--yes", "--base-url", baseUrl, "--model", "test", "--report", "report.json"]);
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /No locale files were modified/);
+      assert.deepEqual(files.map((file) => fs.readFileSync(`${cwd}/${file}`, "utf8")), before);
+      const report = readJson(cwd, "report.json");
+      assert.equal(report.status, "aborted");
+      assert.equal(report.failures.length, 1);
+      assert.equal(report.failures[0].locale, "fr");
+      assert.doesNotMatch(JSON.stringify(report), /Goodbye|Legacy|Bonjour/);
+    });
+  }
+});
+
+test("provider reports cannot overwrite a locale and are checked before requests", async (t) => {
+  let hits = 0;
+  const { server, baseUrl } = await listening((request, response) => {
+    hits += 1;
+    request.resume();
+    response.end("{}");
+  });
+  const cwd = outOfSyncProject(1);
+  t.after(() => { server.close(); cleanup(cwd); });
+  const result = await run(cwd, ["validate", "--yes", "--base-url", baseUrl, "--model", "test", "--report", "locales/en.json"]);
+  assert.equal(result.code, 1);
+  assert.equal(hits, 0);
+  assert.deepEqual(readJson(cwd, "locales/en.json"), { k1: "Value 1" });
+});
+
+test("invalid report parent paths and dangling symlinks fail before locale mutations", async (t) => {
+  const cwd = outOfSyncProject(1);
+  t.after(() => cleanup(cwd));
+  fs.symlinkSync("missing-report-target.json", `${cwd}/dangling.json`);
+  for (const report of ["locales/en.json/report.json", "dangling.json"]) {
+    const result = await run(cwd, ["add:key", "new", "-v", "Hello", "--yes", "--no-translate", "--report", report]);
+    assert.equal(result.code, 1, result.output);
+    assert.deepEqual(readJson(cwd, "locales/en.json"), { k1: "Value 1" });
+    assert.deepEqual(readJson(cwd, "locales/es.json"), {});
+  }
+});
+
+test("provider construction errors produce an aborted report", async (t) => {
+  const cwd = outOfSyncProject(1);
+  t.after(() => cleanup(cwd));
+  const result = await run(cwd, ["validate", "--yes", "--base-url", "http://127.0.0.1:1/v1", "--report", "failure.json"]);
+  assert.equal(result.code, 1, result.output);
+  const report = readJson(cwd, "failure.json");
+  assert.equal(report.status, "aborted");
+  assert.equal(report.failures.length, 1);
+  assert.equal(report.failures[0].key, null);
+  assert.match(report.failures[0].message, /Set --model/);
+  assert.deepEqual(readJson(cwd, "locales/es.json"), {});
+});
+
+test("add and sync reject empty or damaged single-string provider translations", async (t) => {
+  for (const content of ["", "Hola"]) {
+    const { server, baseUrl } = await listening((request, response) => {
+      request.resume();
+      response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+    t.after(() => server.close());
+    const cwd = tempProject({ ...CONFIG, "locales/en.json": '{"greeting":"Hello"}', "locales/es.json": '{"greeting":"Hola"}' });
+    t.after(() => cleanup(cwd));
+    for (const args of [["add:key", "new"], ["update:key", "greeting", "--sync"]]) {
+      const result = await run(cwd, [...args, "-v", "Hello {name}", "--yes", "--base-url", baseUrl, "--model", "test"]);
+      assert.equal(result.code, 1, result.output);
+      assert.deepEqual(readJson(cwd, "locales/en.json"), { greeting: "Hello" });
+      assert.deepEqual(readJson(cwd, "locales/es.json"), { greeting: "Hola" });
+    }
+  }
+});
+
+test("ICU provider results are structurally checked before they can be written", async () => {
+  let calls = 0;
+  const translator = {
+    async translate({ text }) {
+      calls += 1;
+      return { text: text.replace("{count,", "{changed,") };
+    }
+  };
+  const [broken, malformed] = await translateMany(translator, [
+    "{count, plural, one {One item} other {# items}}",
+    "{count, plural, one {One item}}"
+  ], "es", "en");
+  assert.ok(broken.error);
+  assert.ok(malformed.error);
+  assert.equal(calls, 1, "malformed source never reaches a provider");
 });
 
 function mockGoogle(t, handler) {
