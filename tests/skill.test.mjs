@@ -51,19 +51,18 @@ test("documentation links resolve to real files and section headings", () => {
   }
 });
 
-test("help and documentation identify the same upstream reference, not a parity guarantee", async (t) => {
+test("help and documentation agree on the upstream version and intent", async (t) => {
   const cwd = tempProject();
   t.after(() => cleanup(cwd));
   const result = await run(cwd, ["help"]);
   assert.equal(result.code, 0, result.output);
   const match = result.stdout.match(/Upstream reference: i18n-ai-cli ([\d.]+) \(source ([a-f0-9]{40})\)/);
   assert.ok(match, result.stdout);
-  const [, version, revision] = match;
+  const [, version] = match;
   const readmePath = path.join(root, "README.md");
   if (fs.existsSync(readmePath)) {
-    const readme = fs.readFileSync(readmePath, "utf8");
-    assert.ok(readme.includes(version) && readme.includes(revision));
+    assert.ok(fs.readFileSync(readmePath, "utf8").includes(version));
   }
-  assert.ok(skill.includes(version) && skill.includes(revision.slice(0, 7)));
+  assert.ok(skill.includes(version));
   assert.match(result.stdout, /intentional differences/);
 });

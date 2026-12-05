@@ -1,6 +1,6 @@
 # i18n agent skill
 
-A dependency-free [AI agent skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills) for managing JSON i18n locale files. Bundled Node scripts adapt the [`i18n-ai-cli`](https://www.npmjs.com/package/i18n-ai-cli) workflow — add, translate, sync, validate, clean — without `npm install`, `npx`, or a package in the target project.
+A dependency-free [AI agent skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills) for managing JSON i18n locale files. Bundled Node scripts adapt the [`i18n-ai-cli`](https://www.npmjs.com/package/i18n-ai-cli) workflow (recorded against version 1.0.14) — add, translate, sync, validate, clean — without `npm install`, `npx`, or a package in the target project.
 
 The agent reads `SKILL.md` and runs deterministic file operations with `node`. Translation can use OpenAI, Google Cloud, the unofficial Google endpoint, or an OpenAI-compatible server. A trusted local server can keep provider traffic on the machine; a remote custom endpoint does not offer that guarantee.
 
@@ -9,7 +9,7 @@ The agent reads `SKILL.md` and runs deterministic file operations with `node`. T
 ```text
 SKILL.md                  authoritative safety, workflows, providers, Node-less fallback, exit codes
 references/commands.md    commands, reports, scanner dialects, quality checks, live evaluation
-scripts/i18n.mjs          CLI entry point and upstream baseline shown by help
+scripts/i18n.mjs          CLI entry point
 scripts/lib/core.mjs      config, .env resolution, glob, JSON layout, file IO
 scripts/lib/translate.mjs provider requests and pre-write translation safeguards
 scripts/lib/quality.mjs   structural message checks and review warnings
@@ -72,21 +72,6 @@ Plain `init` still writes without `--yes` outside CI. Reports always require a n
 - [Scanner dialect matrix](references/commands.md#scanner-dialects-and-details) — context-aware lexer plus heuristics, not a complete parser/compiler or runtime analysis.
 - [Scanner outputs](references/commands.md#checktranslations) — all findings in JSON/report; `--limit` affects human display only. CI fails on findings, skips, limitations, or no matches.
 - [CI and exit codes](SKILL.md#ci-and-exit-codes) — confirmation and check semantics.
-
-## Upstream Baseline and Scope
-
-The verified upstream baseline is [`wafiamustafa/i18n-cli`](https://github.com/wafiamustafa/i18n-cli) with `package.json` version **1.0.14** at source revision [`337f3882b09d2069f2e41606f43775fce990aa2d`](https://github.com/wafiamustafa/i18n-cli/tree/337f3882b09d2069f2e41606f43775fce990aa2d). This records source/package metadata, **not a claim that this commit was published to npm**. The entry script's `UPSTREAM_BASELINE` is displayed by `help` for comparison.
-
-This is an agent-oriented reimplementation, not a promise of full or future parity. Deliberate differences include:
-
-- Noninteractive command flags and agent-facing `detect`/`config`, `--model`, `--base-url`, `--no-translate`, and JSON/report options.
-- Config/file synchronization for locale lifecycle operations, preserving unrelated config fields on supported-locale edits.
-- Intl-backed language/script/region validation covering a subset of BCP-47, not every valid tag.
-- A context-aware lexer with dialect heuristics instead of upstream Babel/htmlparser2 parsing; original source positions and explicit coverage limitations, but no runtime-text coverage.
-- Explicit timeout/retry handling, bounded concurrency, provider-specific batching, and shared placeholder/ICU structural safeguards across translated commands; see the reference for the supported subset.
-- Copying non-string defaults, including numbers, booleans, `null`, and arrays, rather than sending them for translation.
-
-The npm package remains a separate option for environments where installing it is appropriate. Recheck the source baseline and documented differences deliberately when updating this skill.
 
 ## Tests
 

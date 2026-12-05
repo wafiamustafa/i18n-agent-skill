@@ -16,7 +16,7 @@ tools:
 ## Overview
 
 Use the bundled Node >=18 toolbelt without `npm install`, `npx`, or dependencies in the target project. Treat `defaultLocale` as the source of truth.
-Baseline: upstream `i18n-ai-cli` package metadata **1.0.14**, source **337f388**. Confirmation, locale handling, scanners, and providers deliberately differ; do not assume full or future parity.
+This skill adapts the npm package `i18n-ai-cli` workflow (recorded against version 1.0.14). Confirmation, locale handling, scanners, and providers intentionally differ; do not assume full or future parity.
 
 Resolve `scripts/i18n.mjs` relative to this SKILL.md, not a guessed installation path. For a standard user-level install:
 
