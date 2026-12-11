@@ -13,3 +13,6 @@ coverage/
 *.log
 npm-debug.log*
 .DS_Store
+
+# The skills installer copies every tracked file, so local-only artwork stays untracked.
+assets/

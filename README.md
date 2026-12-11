@@ -19,7 +19,17 @@ tests/                    offline suite and explicitly gated live-provider evalu
 
 ## Install
 
-The repository is `i18n-agent-skill`; install its folder as **`i18n-ai-cli`**, matching the skill's metadata name.
+```bash
+npx skills add wafiamustafa/i18n-agent-skill
+```
+
+Install into one agent only, e.g. Qoder Desktop at `~/.qoder/skills/i18n-ai-cli`:
+
+```bash
+npx skills add wafiamustafa/i18n-agent-skill -g -a qoder
+```
+
+Or clone the repository into the agent's skills folder and keep the folder name **`i18n-ai-cli`**, matching the skill's metadata name.
 
 | Agent | Example installation path |
 |-------|---------------------------|
