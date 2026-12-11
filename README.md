@@ -1,5 +1,7 @@
 # i18n agent skill
 
+[![skills.sh](https://skills.sh/b/wafiamustafa/i18n-agent-skill)](https://www.skills.sh/wafiamustafa/i18n-agent-skill)
+
 A dependency-free [AI agent skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills) for managing JSON i18n locale files. Bundled Node scripts adapt the [`i18n-ai-cli`](https://www.npmjs.com/package/i18n-ai-cli) workflow (recorded against version 1.0.14) — add, translate, sync, validate, clean — without `npm install`, `npx`, or a package in the target project.
 
 The agent reads `SKILL.md` and runs deterministic file operations with `node`. Translation can use OpenAI, Google Cloud, the unofficial Google endpoint, or an OpenAI-compatible server. A trusted local server can keep provider traffic on the machine; a remote custom endpoint does not offer that guarantee.
